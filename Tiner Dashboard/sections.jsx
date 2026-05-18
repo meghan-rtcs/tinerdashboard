@@ -76,12 +76,12 @@ function TopStrip({ data, trend, onDrill }) {
       />
       <StatCard
         label="Move-Ins — Avg Time"
-        value={fmt.duration(t.avg_days_completed_30d > 0 ? data.moveins.avg_minutes : 0)}
-        sub={`${data.moveins.completed_30d} completed · ${data.moveins.rushed_count} suspected click-through`}
+        value={data.moveins?.coming_soon ? '—' : fmt.duration(data.moveins.avg_minutes)}
+        sub={data.moveins?.coming_soon ? 'Coming soon · Aptly API' : `${data.moveins.completed_30d} completed · ${data.moveins.rushed_count} suspected click-through`}
         accentColor={C.charcoal}
         sparkData={trend.moveins.avg_minutes}
         sparkColor={C.charcoal}
-        alert={data.moveins.rushed_count >= 2}
+        alert={!data.moveins?.coming_soon && data.moveins.rushed_count >= 2}
         onClick={() => onDrill('moveins')}
         icon={Icon.clock({ style: { color: C.charcoal } })}
       />
@@ -351,6 +351,7 @@ function UnitTurnsSection({ data, trend, months, rows, portfolioId, onDrill }) {
 
 // ================ Move-Ins (PRIORITY) — start/complete timing ================
 function MoveInsSection({ data, trend, months, rows, portfolioId, onDrill }) {
+  if (data.moveins?.coming_soon) return <ComingSoonSection title="Move-Ins" source="Aptly API"/>;
   const m = data.moveins;
   const allMI = rows?.moveIns || [];
   const recent = (portfolioId === 'all' ? allMI : allMI.filter(x => x.portfolio === portfolioId)).slice(0, 8);
@@ -494,39 +495,26 @@ function VacancySection({ data, trend, months, onDrill }) {
 
 // ================ Applications ================
 function ApplicationsSection({ data, onDrill }) {
-  const a = data.applications;
-  const total = a.total || 1;
-  const wApprov = (a.approved / total) * 100;
-  const wPending = (a.pending / total) * 100;
-  const wDenied = (a.denied / total) * 100;
+  return <ComingSoonSection title="Applications" source="Aptly API"/>;
+}
 
+// ================ Coming Soon placeholder (Aptly-sourced panels) ================
+function ComingSoonSection({ title, source }) {
   return (
-    <SectionCard title="Applications" accent={C.charcoal} onExpand={() => onDrill('applications')}>
-      <div className="minigrid-3" style={{ marginBottom: 14 }}>
-        <div className="minicard" onClick={() => onDrill('applications')}>
-          <div className="lbl">Total</div>
-          <div className="v">{fmt.num(a.total)}</div>
+    <SectionCard title={title} accent={C.neutral}>
+      <div style={{
+        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+        padding: '48px 16px', textAlign: 'center', gap: 10,
+      }}>
+        <div style={{
+          width: 46, height: 46, borderRadius: '50%',
+          background: 'var(--tiner-red-soft)', color: 'var(--tiner-red-dark)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+        }}>{Icon.clock ? Icon.clock() : Icon.refresh()}</div>
+        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)' }}>Coming soon</div>
+        <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+          Data will flow in from the <strong>{source}</strong> once that integration is live.
         </div>
-        <div className="minicard">
-          <div className="lbl" style={{ color: C.good }}>Approved</div>
-          <div className="v" style={{ color: C.good }}>{fmt.num(a.approved)}</div>
-        </div>
-        <div className="minicard">
-          <div className="lbl" style={{ color: C.red }}>Denied</div>
-          <div className="v" style={{ color: C.red }}>{fmt.num(a.denied)}</div>
-        </div>
-      </div>
-
-      <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 6, fontWeight: 600 }}>Pipeline</div>
-      <div style={{ display: 'flex', height: 10, borderRadius: 5, overflow: 'hidden', marginBottom: 10 }}>
-        <div style={{ width: `${wApprov}%`, background: C.good }}/>
-        <div style={{ width: `${wPending}%`, background: '#cdd5da' }}/>
-        <div style={{ width: `${wDenied}%`, background: C.red }}/>
-      </div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--text-muted)' }}>
-        <span><span style={{ color: C.good, fontWeight: 600 }}>● </span>{a.approved} approved</span>
-        <span><span style={{ color: C.neutral, fontWeight: 600 }}>● </span>{a.pending} in review</span>
-        <span><span style={{ color: C.red, fontWeight: 600 }}>● </span>{a.denied} denied</span>
       </div>
     </SectionCard>
   );

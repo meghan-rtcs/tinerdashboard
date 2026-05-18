@@ -134,16 +134,39 @@ function rollingMonths(n) {
  * each property to match your actual report columns.
  */
 
+// ── AppFolio field-name notes (verified against tinerproperties.appfolio.com) ──
+// delinquency        : name, unit, property_id, portfolio_id (none — derive),
+//                      delinquent_rent, amount_receivable, payment_plan,
+//                      00_to30, 30_to60, 60_to90, 90_plus, not_yet_due,
+//                      in_collections, tenant_status, late, nsf, last_payment,
+//                      delinquent_subsidy_amount
+// unit_vacancy       : unit_id, unit, property_id, unit_status (Vacant-Unrented |
+//                      Notice-Unrented | Vacant-Rented | Notice-Rented),
+//                      rent_ready ("Yes"|"No"), days_vacant, posted_to_website
+//                      ("Yes"|"No"), computed_market_rent, advertised_rent
+// lease_expirations  : tenant_name, unit, property_id, status (Eligible | Renewed
+//                      | Not Eligible | Pending), lease_expires, move_out
+// renewal_offers     : tenant_name, unit_id, property_id, status (Renewed |
+//                      Did Not Renew | Pending | Month To Month),
+//                      lease_end, lease_start, countersigned_date,
+//                      renewal_sent_date, term, previous_rent, rent
+// work_orders        : work_order_id, work_order_type (Resident|Unit Turn|Internal),
+//                      unit_turn_id, status (Scheduled|Assigned|Estimated|...),
+//                      created_at, completed_on, work_completed_on, canceled_on
+// property_directory : property_id, units, portfolio, portfolio_id,
+//                      management_start_date, management_end_date, visibility
+
+const PORTFOLIO_KEY = (r) => String(r.portfolio_id || r.portfolio || 'ungrouped');
+const PORTFOLIO_LABEL = (r) => r.portfolio || 'Unassigned';
+
 function transformPortfolios(raw) {
-  // AppFolio property_directory returns one row per property.
-  // We group by `property_group_name` to get portfolios + unit counts.
-  const rows = raw?.results || [];
+  const rows = (raw?.results || []).filter(p => p.visibility !== 'Inactive');
   const byGroup = new Map();
   for (const r of rows) {
-    const id = r.property_group_id || r.property_group_name || 'ungrouped';
-    const label = r.property_group_name || 'Ungrouped';
-    const units = Number(r.unit_count || r.units || 0);
-    if (!byGroup.has(id)) byGroup.set(id, { id: String(id), label, units: 0 });
+    const id = PORTFOLIO_KEY(r);
+    const label = PORTFOLIO_LABEL(r);
+    const units = Number(r.units || 0);
+    if (!byGroup.has(id)) byGroup.set(id, { id, label, units: 0 });
     byGroup.get(id).units += units;
   }
   const list = [...byGroup.values()].sort((a, b) => b.units - a.units);
@@ -151,70 +174,94 @@ function transformPortfolios(raw) {
   return [{ id: 'all', label: 'All Portfolios', units: total }, ...list];
 }
 
+// AppFolio delinquency report doesn't include portfolio_id directly — we join
+// via property_id → property_directory.
+function buildPropertyPortfolioIndex(propertiesRaw) {
+  const idx = new Map();
+  for (const p of (propertiesRaw?.results || [])) {
+    idx.set(p.property_id, PORTFOLIO_KEY(p));
+  }
+  return idx;
+}
+
 function transformDelinquency(raw, prior) {
   const rows = raw?.results || [];
-  const sum = (rows, key) => rows.reduce((s, r) => s + Number(r[key] || 0), 0);
-  const total_amount = sum(rows, 'total_balance');
+  const num = (v) => Number(v || 0);
+  const sum = (arr, key) => arr.reduce((s, r) => s + num(r[key]), 0);
   const cfg = window.TINER_CONFIG.thresholds;
 
-  const babyRows = rows.filter(r => Number(r.total_balance) > 0 && Number(r.total_balance) < cfg.delinquencyBabyBalance);
-  const largeRows = rows.filter(r => Number(r.total_balance) >= cfg.delinquencyLargeBalance);
-  const evictionRows = rows.filter(r => /eviction/i.test(r.status || ''));
-  const subsidyRows = rows.filter(r => Number(r.subsidy_balance || 0) > 0);
+  // Total $ owed = amount_receivable (sum of all aging buckets + not_yet_due).
+  // For dashboard "current delinquency" use delinquent_rent (excludes not-yet-due).
+  const total_amount = sum(rows, 'delinquent_rent');
+
+  const babyRows  = rows.filter(r => num(r.delinquent_rent) > 0 && num(r.delinquent_rent) < cfg.delinquencyBabyBalance);
+  const largeRows = rows.filter(r => num(r.delinquent_rent) >= cfg.delinquencyLargeBalance);
+  // AppFolio doesn't expose eviction status; use in_collections as the closest proxy.
+  const evictionRows = rows.filter(r => /yes|true|1/i.test(String(r.in_collections || '')));
+  const subsidyRows  = rows.filter(r => num(r.delinquent_subsidy_amount) > 0);
+  const paymentPlanRows = rows.filter(r => num(r.payment_plan) > 0);
 
   return {
     total_tenants: rows.length,
     total_amount,
     prior_total_amount: Number(prior?.total_amount ?? total_amount),
-    d0_30:  sum(rows, 'aging_0_30'),
-    d30_60: sum(rows, 'aging_30_60'),
-    d60_90: sum(rows, 'aging_60_90'),
-    d90:    sum(rows, 'aging_over_90'),
+    d0_30:  sum(rows, '00_to30'),
+    d30_60: sum(rows, '30_to60'),
+    d60_90: sum(rows, '60_to90'),
+    d90:    sum(rows, '90_plus'),
     baby_count: babyRows.length,
-    baby_amount: sum(babyRows, 'total_balance'),
+    baby_amount: sum(babyRows, 'delinquent_rent'),
     large_count: largeRows.length,
-    large_amount: sum(largeRows, 'total_balance'),
+    large_amount: sum(largeRows, 'delinquent_rent'),
     evictions_count: evictionRows.length,
-    eviction_amount: sum(evictionRows, 'total_balance'),
-    subsidy_amount: sum(subsidyRows, 'subsidy_balance'),
-    net_pursuing: total_amount - sum(evictionRows, 'total_balance') - sum(subsidyRows, 'subsidy_balance'),
-    resolved_mtd: Number(raw?.summary?.resolved_mtd || 0),
-    paid_in_full_mtd: Number(raw?.summary?.paid_in_full_mtd || 0),
-    payment_plan_mtd: Number(raw?.summary?.payment_plan_mtd || 0),
-    partial_mtd: Number(raw?.summary?.partial_mtd || 0),
+    eviction_amount: sum(evictionRows, 'delinquent_rent'),
+    subsidy_amount: sum(subsidyRows, 'delinquent_subsidy_amount'),
+    net_pursuing: total_amount - sum(evictionRows, 'delinquent_rent') - sum(subsidyRows, 'delinquent_subsidy_amount'),
+    // Resolution metrics not directly available; surface payment-plan count as proxy.
+    resolved_mtd: 0,
+    paid_in_full_mtd: 0,
+    payment_plan_mtd: paymentPlanRows.length,
+    partial_mtd: 0,
   };
 }
 
-function transformDelinquentRows(raw) {
+function transformDelinquentRows(raw, propertyPortfolioIdx) {
   return (raw?.results || []).map((r, i) => ({
-    id: r.tenant_id || i,
-    name: r.tenant_name || r.name || '—',
-    unit: r.unit_display_name || r.unit || '—',
-    portfolio: String(r.property_group_id || r.property_group_name || 'ungrouped'),
-    balance: Number(r.total_balance || 0),
-    bucket_0_30:  Number(r.aging_0_30 || 0),
-    bucket_30_60: Number(r.aging_30_60 || 0),
-    bucket_60_90: Number(r.aging_60_90 || 0),
-    bucket_90:    Number(r.aging_over_90 || 0),
-    days: Number(r.days_delinquent || 0),
-    status: r.status || 'Past Due',
-    last_paid: r.last_payment_date || '—',
-    resolution: r.resolution_status || 'Unresolved',
-    subsidy_amount: Number(r.subsidy_balance || 0),
+    id: r.occupancy_id || i,
+    name: r.name || '—',
+    unit: r.unit || '—',
+    portfolio: propertyPortfolioIdx?.get(r.property_id) || 'ungrouped',
+    balance: Number(r.delinquent_rent || 0),
+    bucket_0_30:  Number(r['00_to30'] || 0),
+    bucket_30_60: Number(r['30_to60'] || 0),
+    bucket_60_90: Number(r['60_to90'] || 0),
+    bucket_90:    Number(r['90_plus'] || 0),
+    days: 0,
+    status: /yes|true|1/i.test(String(r.in_collections || '')) ? 'Eviction' : (r.tenant_status || 'Past Due'),
+    last_paid: r.last_payment || '—',
+    resolution: Number(r.payment_plan || 0) > 0 ? 'Plan' : 'Unresolved',
+    subsidy_amount: Number(r.delinquent_subsidy_amount || 0),
   }));
 }
 
-function transformVacancy(raw, directoryRaw) {
+function transformVacancy(raw, directoryRaw, propertyPortfolioIdx) {
   const rows = raw?.results || [];
-  const totalUnits = Number(directoryRaw?.summary?.total_units || directoryRaw?.results?.length || 0);
-  const unrented = rows.filter(u => u.status !== 'Occupied').length;
-  const ready = rows.filter(u => u.is_ready).length;
-  const ready_30 = rows.filter(u => u.is_ready && Number(u.days_vacant) > 30).length;
-  const unrented_60 = rows.filter(u => Number(u.days_vacant) > 60).length;
-  const rented_vacant = rows.filter(u => u.is_leased && !u.is_occupied).length;
-  const posted = rows.filter(u => u.posted_to_website).length;
-  const readyRows = rows.filter(u => u.is_ready);
-  const avgReady = readyRows.length ? readyRows.reduce((s, u) => s + Number(u.days_vacant || 0), 0) / readyRows.length : 0;
+  const totalUnits = (directoryRaw?.results || []).filter(u => u.rentable !== 'No').length
+    || (directoryRaw?.results || []).length;
+  const isUnrented = (u) => /Unrented/i.test(u.unit_status || '');
+  const isRented   = (u) => /Rented/i.test(u.unit_status || '');
+  const isReady    = (u) => /^yes$/i.test(String(u.rent_ready || ''));
+  const isPosted   = (u) => /^yes$/i.test(String(u.posted_to_website || ''));
+  const days       = (u) => Number(u.days_vacant || 0);
+
+  const unrented      = rows.filter(isUnrented).length;
+  const ready         = rows.filter(u => isReady(u) && isUnrented(u)).length;
+  const ready_30      = rows.filter(u => isReady(u) && isUnrented(u) && days(u) > 30).length;
+  const unrented_60   = rows.filter(u => isUnrented(u) && days(u) > 60).length;
+  const rented_vacant = rows.filter(isRented).length;
+  const posted        = rows.filter(u => isPosted(u) && isUnrented(u)).length;
+  const readyRows     = rows.filter(u => isReady(u) && isUnrented(u));
+  const avgReady      = readyRows.length ? readyRows.reduce((s, u) => s + days(u), 0) / readyRows.length : 0;
 
   return {
     total_units: totalUnits,
@@ -226,178 +273,187 @@ function transformVacancy(raw, directoryRaw) {
     posted_to_website: posted,
     vacant_units: rows.length,
     rented_vacant,
-    excluded_units: Number(raw?.summary?.excluded_units || 0),
-    excluded_properties: Number(raw?.summary?.excluded_properties || 0),
+    excluded_units: 0,
+    excluded_properties: 0,
   };
 }
 
-function transformVacantRows(raw) {
-  return (raw?.results || []).map((u, i) => ({
-    id: u.unit_id || i,
-    unit: u.unit_display_name || u.unit_name || '—',
-    portfolio: String(u.property_group_id || u.property_group_name || 'ungrouped'),
-    status: u.display_status || u.status || 'Unrented',
-    days: Number(u.days_vacant || 0),
-    rent: Number(u.market_rent || u.listed_rent || 0),
-    posted: !!u.posted_to_website,
-    is_unrented: u.status !== 'Occupied',
-    is_ready: !!u.is_ready,
-    is_rented_vacant: !!(u.is_leased && !u.is_occupied),
-    is_unrented_60: Number(u.days_vacant || 0) > 60,
-    is_ready_30: !!u.is_ready && Number(u.days_vacant || 0) > 30,
-  }));
+function transformVacantRows(raw, propertyPortfolioIdx) {
+  return (raw?.results || []).map((u, i) => {
+    const isUnrented = /Unrented/i.test(u.unit_status || '');
+    const isReady    = /^yes$/i.test(String(u.rent_ready || ''));
+    const isPosted   = /^yes$/i.test(String(u.posted_to_website || ''));
+    const isRentedV  = /Rented/i.test(u.unit_status || '');
+    const dv         = Number(u.days_vacant || 0);
+    return {
+      id: u.unit_id || i,
+      unit: u.unit || '—',
+      portfolio: propertyPortfolioIdx?.get(u.property_id) || 'ungrouped',
+      status: u.unit_status || 'Unrented',
+      days: dv,
+      rent: Number(u.computed_market_rent || u.advertised_rent || 0),
+      posted: isPosted,
+      is_unrented: isUnrented,
+      is_ready: isReady,
+      is_rented_vacant: isRentedV,
+      is_unrented_60: isUnrented && dv > 60,
+      is_ready_30: isReady && isUnrented && dv > 30,
+    };
+  });
 }
 
-function transformRenewals(expRaw, offerRaw) {
-  const exp = expRaw?.results || [];
+// Renewal rate formula (drives the headline % the user sees):
+//   decided   = offers with a definitive outcome (Renewed + Did Not Renew + Month To Month)
+//   retained  = Renewed + Month To Month   (both keep the tenant)
+//   rate      = retained / decided * 100
+//   Pending offers are excluded from the denominator so the % isn't dragged down
+//   by in-flight decisions.
+function transformRenewals(expRaw, offerRaw, priorOfferRaw) {
   const offers = offerRaw?.results || [];
-  const renewed = offers.filter(o => /renew|accepted/i.test(o.status || '')).length;
-  const notice = exp.filter(e => !!e.move_out_date).length;
-  const m2m = exp.filter(e => /m2m|month/i.test(e.lease_type || '')).length;
-  const outstanding = exp.length - renewed - notice;
-  const rate = exp.length ? (renewed / exp.length) * 100 : 0;
+  const renewedFull = offers.filter(o => /^renewed$/i.test(o.status || '')).length;
+  const m2m         = offers.filter(o => /month\s*to\s*month/i.test(o.status || '')).length;
+  const didNotRenew = offers.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
+  const pending     = offers.filter(o => /pending/i.test(o.status || '')).length;
+  const retained    = renewedFull + m2m;
+  const decided     = retained + didNotRenew;
+  const rate        = decided ? (retained / decided) * 100 : 0;
+
+  let priorRate = rate;
+  if (priorOfferRaw?.results) {
+    const po = priorOfferRaw.results;
+    const pR = po.filter(o => /^renewed$/i.test(o.status || '')).length
+             + po.filter(o => /month\s*to\s*month/i.test(o.status || '')).length;
+    const pD = pR + po.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
+    priorRate = pD ? (pR / pD) * 100 : 0;
+  }
+
+  // Notice given comes from lease_expirations.move_out (when set) — fall back
+  // to "Did Not Renew" offers since the property's notice_given_date field is
+  // unreliably populated.
+  const exp = expRaw?.results || [];
+  const noticeFromLeases = exp.filter(e => !!e.move_out).length;
+  const notice_given = noticeFromLeases || didNotRenew;
 
   return {
-    expiring: exp.length,
-    renewed,
-    notice_given: notice,
-    outstanding: Math.max(0, outstanding),
+    expiring: offers.length,           // total offers issued in the window
+    renewed: renewedFull,
+    notice_given,
+    outstanding: pending,
     m2m_authorized: m2m,
     renewal_rate: rate,
-    prior_renewal_rate: Number(offerRaw?.summary?.prior_renewal_rate ?? rate),
+    prior_renewal_rate: priorRate,
   };
 }
 
-function transformRenewalsExpiringRows(raw) {
+function transformRenewalsExpiringRows(raw, propertyPortfolioIdx) {
   return (raw?.results || []).map((r, i) => ({
-    id: r.lease_id || i,
+    id: r.occupancy_id || i,
     tenant: r.tenant_name || '—',
-    unit: r.unit_display_name || '—',
-    portfolio: String(r.property_group_id || r.property_group_name || 'ungrouped'),
-    lease_to: r.lease_to || '—',
-    move_out: r.move_out_date || null,
-    intent: r.renewal_intent || (r.move_out_date ? 'Move-out' : 'Undecided'),
+    unit: r.unit || '—',
+    portfolio: propertyPortfolioIdx?.get(r.property_id) || 'ungrouped',
+    lease_to: r.lease_expires || '—',
+    move_out: r.move_out || null,
+    intent: r.move_out ? 'Move-out'
+          : /renewed/i.test(r.status || '') ? 'Renew'
+          : r.status || 'Undecided',
   }));
 }
 
-function transformRenewalsNoticeRows(raw) {
+function transformRenewalsNoticeRows(raw, propertyPortfolioIdx) {
   return (raw?.results || [])
-    .filter(r => !!r.move_out_date)
+    .filter(r => !!r.move_out)
     .map((r, i) => ({
-      id: r.lease_id || i,
+      id: r.occupancy_id || i,
       tenant: r.tenant_name || '—',
-      unit: r.unit_display_name || '—',
-      portfolio: String(r.property_group_id || r.property_group_name || 'ungrouped'),
-      lease_to: r.lease_to || '—',
-      move_out: r.move_out_date,
+      unit: r.unit || '—',
+      portfolio: propertyPortfolioIdx?.get(r.property_id) || 'ungrouped',
+      lease_to: r.lease_expires || '—',
+      move_out: r.move_out,
     }));
 }
 
+// AppFolio "open" work orders never carry status="Completed" — once a WO finishes
+// it drops off the report unless completed_on/work_completed_on/canceled_on is set.
+// So: active = open (no completion/cancel date), completed = completed_on set,
+// days_open = (today - created_at) for active, (completed_on - created_at) for completed.
+const DAYS_BETWEEN = (a, b) => {
+  if (!a || !b) return 0;
+  return Math.max(0, Math.round((new Date(b) - new Date(a)) / 86400000));
+};
+const isUnitTurn = (w) => /unit\s*turn/i.test(w.work_order_type || '') || !!w.unit_turn_id;
+const isCompleted = (w) => !!(w.completed_on || w.work_completed_on);
+const isCanceled  = (w) => !!w.canceled_on;
+const todayISO = () => new Date().toISOString().slice(0, 10);
+
 function transformUnitTurns(raw) {
-  // Filter work_orders to those tagged as "Unit Turn".
-  // Adjust the predicate if your tagging convention differs.
-  const all = (raw?.results || []);
-  const turns = all.filter(w => /unit\s*turn/i.test(w.category || w.work_order_type || ''));
-  const completed = turns.filter(w => w.status === 'Completed');
-  const active = turns.filter(w => w.status !== 'Completed');
+  const all = (raw?.results || []).filter(isUnitTurn);
+  const completed = all.filter(w => isCompleted(w) && !isCanceled(w));
+  const active = all.filter(w => !isCompleted(w) && !isCanceled(w));
   const target = window.TINER_CONFIG.thresholds.unitTurnDaysTarget;
-  const avg = (arr, k) => arr.length ? arr.reduce((s, x) => s + Number(x[k] || 0), 0) / arr.length : 0;
+
+  const daysActive    = (w) => DAYS_BETWEEN(w.created_at, todayISO());
+  const daysCompleted = (w) => DAYS_BETWEEN(w.created_at, w.completed_on || w.work_completed_on);
+  const avg = (arr, fn) => arr.length ? arr.reduce((s, x) => s + fn(x), 0) / arr.length : 0;
 
   return {
     in_progress: active.length,
-    avg_days_active: avg(active, 'days_open'),
+    avg_days_active: avg(active, daysActive),
     completed_30d: completed.length,
-    avg_days_completed_30d: avg(completed, 'days_to_complete'),
-    over_14_count: active.filter(w => Number(w.days_open || 0) > target).length,
+    avg_days_completed_30d: avg(completed, daysCompleted),
+    over_14_count: active.filter(w => daysActive(w) > target).length,
     over_14_pct_completed: completed.length
-      ? (completed.filter(w => Number(w.days_to_complete || 0) > target).length / completed.length) * 100
+      ? (completed.filter(w => daysCompleted(w) > target).length / completed.length) * 100
       : 0,
   };
 }
 
-function transformUnitTurnRows(raw) {
+function transformUnitTurnRows(raw, propertyPortfolioIdx) {
   const target = window.TINER_CONFIG.thresholds.unitTurnDaysTarget;
   return (raw?.results || [])
-    .filter(w => /unit\s*turn/i.test(w.category || w.work_order_type || ''))
-    .filter(w => w.status !== 'Completed')
-    .map((w, i) => ({
-      id: w.work_order_id || i,
-      unit: w.unit_display_name || '—',
-      portfolio: String(w.property_group_id || w.property_group_name || 'ungrouped'),
-      started: w.opened_on || '—',
-      days_active: Number(w.days_open || 0),
-      status: w.status || 'In Progress',
-      stage: w.current_step || w.subcategory || 'In Progress',
-      flagged: Number(w.days_open || 0) > target,
-      last_update: w.last_activity_at || '—',
-    }));
-}
-
-function transformMoveIns(raw) {
-  const rows = raw?.results || [];
-  const cfg = window.TINER_CONFIG.thresholds;
-  const completed = rows.filter(r => !!r.move_in_completed_at);
-  const minutesFor = (r) => Math.max(
-    0,
-    (new Date(r.move_in_completed_at) - new Date(r.move_in_started_at)) / 60000
-  );
-  const durations = completed.map(minutesFor);
-  const avg = durations.length ? durations.reduce((a, b) => a + b, 0) / durations.length : 0;
-  return {
-    completed_30d: completed.length,
-    avg_minutes: avg,
-    rushed_count: durations.filter(m => m < cfg.moveInRushedMinutes).length,
-    slow_count: durations.filter(m => m > cfg.moveInSlowHours * 60).length,
-    under_2h: durations.filter(m => m >= cfg.moveInRushedMinutes && m <= 120).length,
-    between_2_24h: durations.filter(m => m > 120 && m <= cfg.moveInSlowHours * 60).length,
-    over_24h: durations.filter(m => m > cfg.moveInSlowHours * 60).length,
-  };
-}
-
-function transformMoveInRows(raw) {
-  const cfg = window.TINER_CONFIG.thresholds;
-  const fmtTime = (iso) => iso ? new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '—';
-  const fmtDate = (iso) => iso ? new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '—';
-
-  return (raw?.results || [])
-    .filter(r => !!r.move_in_started_at)
-    .map((r, i) => {
-      const minutes = r.move_in_completed_at
-        ? Math.max(0, (new Date(r.move_in_completed_at) - new Date(r.move_in_started_at)) / 60000)
-        : 0;
-      let tone = 'good', status = 'Healthy';
-      if (minutes < cfg.moveInRushedMinutes) { tone = 'fast'; status = 'Click-through?'; }
-      else if (minutes > cfg.moveInSlowHours * 60) { tone = 'bad'; status = '> 24h delay'; }
-      else if (minutes > 120) { tone = 'warn'; status = 'Slow'; }
+    .filter(isUnitTurn)
+    .filter(w => !isCompleted(w) && !isCanceled(w))
+    .map((w, i) => {
+      const da = DAYS_BETWEEN(w.created_at, todayISO());
       return {
-        id: r.tenant_id || i,
-        tenant: r.tenant_name || '—',
-        unit: r.unit_display_name || '—',
-        portfolio: String(r.property_group_id || r.property_group_name || 'ungrouped'),
-        date: fmtDate(r.move_in_started_at),
-        start: fmtTime(r.move_in_started_at),
-        end:   fmtTime(r.move_in_completed_at),
-        minutes,
-        tone,
-        status,
+        id: w.work_order_id || i,
+        unit: w.unit_name || w.unit_address || '—',
+        portfolio: propertyPortfolioIdx?.get(w.property_id) || 'ungrouped',
+        started: w.created_at || '—',
+        days_active: da,
+        status: w.status || 'In Progress',
+        stage: w.unit_turn_category || w.work_order_issue || w.status || 'In Progress',
+        flagged: da > target,
+        last_update: w.scheduled_start || w.estimated_on || w.created_at || '—',
       };
     });
 }
 
-function transformApplications(raw) {
-  const rows = raw?.results || [];
+// Move-in workflow timestamps are owned by Aptly, not AppFolio. Show a placeholder
+// snapshot so the panel renders the "Coming soon from Aptly" UI cleanly.
+function transformMoveIns(/* raw */) {
   return {
-    total: rows.length,
-    approved: rows.filter(a => /approved/i.test(a.status || '')).length,
-    pending:  rows.filter(a => /pending|review/i.test(a.status || '')).length,
-    denied:   rows.filter(a => /denied|rejected/i.test(a.status || '')).length,
+    completed_30d: 0, avg_minutes: 0, rushed_count: 0, slow_count: 0,
+    under_2h: 0, between_2_24h: 0, over_24h: 0,
+    coming_soon: true,
   };
 }
 
+function transformMoveInRows(/* raw */) {
+  return [];
+}
+
+// Applications data will come from Aptly's API, not AppFolio.
+function transformApplications(/* raw */) {
+  return { total: 0, approved: 0, pending: 0, denied: 0, coming_soon: true };
+}
+
+// "Gained" = property whose management_start_date falls in the range.
+// "Lost"   = property whose management_end_date falls in the range.
 function transformProperties(raw, rangeStart, rangeEnd) {
   const rows = raw?.results || [];
-  const gained = rows.filter(p => p.onboarded_at && p.onboarded_at >= rangeStart);
-  const lost   = rows.filter(p => p.offboarded_at && p.offboarded_at >= rangeStart);
+  const inRange = (d) => d && d >= rangeStart && d <= rangeEnd;
+  const gained = rows.filter(p => inRange(p.management_start_date));
+  const lost   = rows.filter(p => inRange(p.management_end_date));
   return {
     gained: gained.length,
     lost: lost.length,
@@ -406,15 +462,17 @@ function transformProperties(raw, rangeStart, rangeEnd) {
   };
 }
 
-function transformPropertyRows(raw, kind) {
-  return (raw?.results || [])
-    .filter(p => kind === 'gained' ? !!p.onboarded_at : !!p.offboarded_at)
+function transformPropertyRows(raw, kind, rangeStart, rangeEnd) {
+  const rows = raw?.results || [];
+  const inRange = (d) => d && d >= rangeStart && d <= rangeEnd;
+  return rows
+    .filter(p => kind === 'gained' ? inRange(p.management_start_date) : inRange(p.management_end_date))
     .map((p, i) => ({
       id: p.property_id || i,
       property: p.property_name || '—',
       address:  p.property_address || '—',
-      date:     kind === 'gained' ? p.onboarded_at : p.offboarded_at,
-      portfolio: String(p.property_group_id || p.property_group_name || 'ungrouped'),
+      date:     kind === 'gained' ? p.management_start_date : p.management_end_date,
+      portfolio: PORTFOLIO_KEY(p),
     }));
 }
 
@@ -433,31 +491,39 @@ async function loadTrends(portfolioParam, months) {
     monthEnds.push(d.toISOString().slice(0, 10));
   }
 
-  // For each month: fetch delinquency, vacancy, lease_expirations, work_orders, move-ins.
-  // Then derive the series the dashboard plots.
+  // For each month: fetch delinquency, vacancy, lease_expirations, renewal_offers, work_orders.
+  // (Move-ins is Aptly, not AppFolio — excluded.)
+  const cfg = window.TINER_CONFIG;
   const monthly = await Promise.all(monthEnds.map(async (asOf) => {
-    const [delinq, vac, leases, wo, mi] = await Promise.all([
+    const [delinq, vac, leases, offers, wo] = await Promise.all([
       fetchReport(ENDPOINTS.delinquency,       { as_of_date: asOf, ...portfolioParam }).catch(() => null),
       fetchReport(ENDPOINTS.unit_vacancy,      { as_of_date: asOf, ...portfolioParam }).catch(() => null),
       fetchReport(ENDPOINTS.lease_expirations, { as_of_date: asOf, ...portfolioParam }).catch(() => null),
+      fetchReport(ENDPOINTS.renewal_offers,    { as_of_date: asOf, ...portfolioParam }).catch(() => null),
       fetchReport(ENDPOINTS.work_orders,       { as_of_date: asOf, ...portfolioParam }).catch(() => null),
-      fetchReport(ENDPOINTS.move_in_workflow,  { as_of_date: asOf, ...portfolioParam }).catch(() => null),
     ]);
-    return { asOf, delinq, vac, leases, wo, mi };
+    return { asOf, delinq, vac, leases, offers, wo };
   }));
 
-  const seriesD = (k) => monthly.map(m => Number(m.delinq?.summary?.[k] || 0));
-  const renSeries = monthly.map(m => ({
-    expiring: (m.leases?.results || []).length,
-    renewed:  (m.leases?.results || []).filter(r => /renew/i.test(r.status || '')).length,
-    notice:   (m.leases?.results || []).filter(r => !!r.move_out_date).length,
-    outstanding: 0,
-    rate: 0,
-  })).map(r => {
-    r.outstanding = Math.max(0, r.expiring - r.renewed - r.notice);
-    r.rate = r.expiring ? (r.renewed / r.expiring) * 100 : 0;
-    return r;
+  const renSeries = monthly.map(m => {
+    const offers = m.offers?.results || [];
+    const renewed = offers.filter(o => /^renewed$/i.test(o.status || '')).length;
+    const m2m     = offers.filter(o => /month\s*to\s*month/i.test(o.status || '')).length;
+    const dnr     = offers.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
+    const pending = offers.filter(o => /pending/i.test(o.status || '')).length;
+    const retained = renewed + m2m;
+    const decided  = retained + dnr;
+    return {
+      expiring: offers.length,
+      renewed,
+      notice: dnr,
+      outstanding: pending,
+      rate: decided ? (retained / decided) * 100 : 0,
+    };
   });
+
+  const turnRows = (m) => (m.wo?.results || []).filter(isUnitTurn);
+  const turnDone = (m) => turnRows(m).filter(w => isCompleted(w) && !isCanceled(w));
 
   return {
     renewals: {
@@ -468,48 +534,41 @@ async function loadTrends(portfolioParam, months) {
       rate:        renSeries.map(r => r.rate),
     },
     delinquency: {
-      total:  monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r.total_balance || 0), 0)),
-      d0_30:  monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r.aging_0_30 || 0), 0)),
-      d30_60: monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r.aging_30_60 || 0), 0)),
-      d60_90: monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r.aging_60_90 || 0), 0)),
-      d90:    monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r.aging_over_90 || 0), 0)),
+      total:  monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r.delinquent_rent || 0), 0)),
+      d0_30:  monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r['00_to30'] || 0), 0)),
+      d30_60: monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r['30_to60'] || 0), 0)),
+      d60_90: monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r['60_to90'] || 0), 0)),
+      d90:    monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r['90_plus'] || 0), 0)),
       baby:   monthly.map(m => (m.delinq?.results || []).filter(r =>
-        Number(r.total_balance) > 0 &&
-        Number(r.total_balance) < window.TINER_CONFIG.thresholds.delinquencyBabyBalance
+        Number(r.delinquent_rent) > 0 &&
+        Number(r.delinquent_rent) < cfg.thresholds.delinquencyBabyBalance
       ).length),
-      resolved_mtd: seriesD('resolved_mtd'),
+      resolved_mtd: monthly.map(() => 0),
     },
     turns: {
       avg_days: monthly.map(m => {
-        const c = (m.wo?.results || []).filter(w => /unit\s*turn/i.test(w.category || '') && w.status === 'Completed');
-        return c.length ? c.reduce((s, x) => s + Number(x.days_to_complete || 0), 0) / c.length : 0;
+        const c = turnDone(m);
+        if (!c.length) return 0;
+        return c.reduce((s, w) => s + DAYS_BETWEEN(w.created_at, w.completed_on || w.work_completed_on), 0) / c.length;
       }),
-      completed: monthly.map(m => (m.wo?.results || []).filter(w => /unit\s*turn/i.test(w.category || '') && w.status === 'Completed').length),
-      over_14:   monthly.map(m => (m.wo?.results || []).filter(w =>
-        /unit\s*turn/i.test(w.category || '') && Number(w.days_to_complete || 0) > window.TINER_CONFIG.thresholds.unitTurnDaysTarget
+      completed: monthly.map(m => turnDone(m).length),
+      over_14:   monthly.map(m => turnDone(m).filter(w =>
+        DAYS_BETWEEN(w.created_at, w.completed_on || w.work_completed_on) > cfg.thresholds.unitTurnDaysTarget
       ).length),
     },
-    moveins: {
-      avg_minutes: monthly.map(m => {
-        const c = (m.mi?.results || []).filter(r => !!r.move_in_completed_at);
-        if (!c.length) return 0;
-        return c.reduce((s, r) => s + Math.max(0, (new Date(r.move_in_completed_at) - new Date(r.move_in_started_at))/60000), 0) / c.length;
-      }),
-      completed: monthly.map(m => (m.mi?.results || []).filter(r => !!r.move_in_completed_at).length),
-      rushed:    monthly.map(m => (m.mi?.results || []).filter(r => {
-        if (!r.move_in_completed_at) return false;
-        const mins = (new Date(r.move_in_completed_at) - new Date(r.move_in_started_at))/60000;
-        return mins < window.TINER_CONFIG.thresholds.moveInRushedMinutes;
-      }).length),
-    },
+    moveins: { avg_minutes: monthly.map(() => 0), completed: monthly.map(() => 0), rushed: monthly.map(() => 0) },
     vacancy: {
       occupancy: monthly.map(m => {
         const rows = m.vac?.results || [];
         if (!rows.length) return 0;
-        const occ = rows.filter(u => u.status === 'Occupied').length;
-        return (occ / rows.length) * 100;
+        // unit_vacancy lists ONLY vacant/notice units — for occupancy we'd need
+        // total units too. Approximate with: (rented_vacant / total_in_report)
+        // as a near-occupancy proxy. Replaced by a real calc once units count
+        // is passed through.
+        const rented = rows.filter(u => /Rented/i.test(u.unit_status || '')).length;
+        return rows.length ? (rented / rows.length) * 100 : 0;
       }),
-      unrented:  monthly.map(m => (m.vac?.results || []).filter(u => u.status !== 'Occupied').length),
+      unrented:  monthly.map(m => (m.vac?.results || []).filter(u => /Unrented/i.test(u.unit_status || '')).length),
     },
   };
 }
@@ -528,7 +587,8 @@ async function loadDashboard(portfolioId, rangeKey) {
     : {};
   const reportParams = { from_date: from, to_date: to, ...portfolioParam };
 
-  // Kick off everything in parallel.
+  // Kick off everything in parallel. Move-ins + applications come from Aptly,
+  // not AppFolio, so we don't fetch them here — the panels render a stub.
   const raw = await fetchMany({
     portfolios:   fetchReport(ENDPOINTS.property_groups, {}),
     delinquency:  fetchReport(ENDPOINTS.delinquency, reportParams),
@@ -537,8 +597,6 @@ async function loadDashboard(portfolioId, rangeKey) {
     leaseExp:     fetchReport(ENDPOINTS.lease_expirations, reportParams),
     renewalOff:   fetchReport(ENDPOINTS.renewal_offers, reportParams),
     workOrders:   fetchReport(ENDPOINTS.work_orders, reportParams),
-    moveIns:      fetchReport(ENDPOINTS.move_in_workflow, reportParams),
-    applications: fetchReport(ENDPOINTS.rental_applications, reportParams),
     properties:   fetchReport(ENDPOINTS.property_directory, {}),
   });
 
@@ -546,6 +604,8 @@ async function loadDashboard(portfolioId, rangeKey) {
   for (const [k, v] of Object.entries(raw)) {
     if (v instanceof Error) throw new Error(`Failed to load ${k}: ${v.message}`);
   }
+
+  const propertyPortfolioIdx = buildPropertyPortfolioIndex(raw.properties);
 
   // Trends are expensive (N months × 5 reports); fetch separately and
   // tolerate failures — the page should still render today's snapshot.
@@ -558,27 +618,27 @@ async function loadDashboard(portfolioId, rangeKey) {
   }
 
   return {
-    portfolios: transformPortfolios(raw.portfolios),
+    portfolios: transformPortfolios(raw.properties),
     months:     rollingMonths(window.TINER_CONFIG.trendMonths),
     snapshot: {
       delinquency:  transformDelinquency(raw.delinquency),
-      vacancy:      transformVacancy(raw.vacancy, raw.units),
+      vacancy:      transformVacancy(raw.vacancy, raw.units, propertyPortfolioIdx),
       renewals:     transformRenewals(raw.leaseExp, raw.renewalOff),
       turns:        transformUnitTurns(raw.workOrders),
-      moveins:      transformMoveIns(raw.moveIns),
-      applications: transformApplications(raw.applications),
+      moveins:      transformMoveIns(),
+      applications: transformApplications(),
       properties:   transformProperties(raw.properties, from, to),
     },
     trend,
     rows: {
-      delinquentTenants: transformDelinquentRows(raw.delinquency),
-      vacantUnits:       transformVacantRows(raw.vacancy),
-      unitTurns:         transformUnitTurnRows(raw.workOrders),
-      moveIns:           transformMoveInRows(raw.moveIns),
-      renewalsExpiring:  transformRenewalsExpiringRows(raw.leaseExp),
-      renewalsNotice:    transformRenewalsNoticeRows(raw.leaseExp),
-      propertiesGained:  transformPropertyRows(raw.properties, 'gained'),
-      propertiesLost:    transformPropertyRows(raw.properties, 'lost'),
+      delinquentTenants: transformDelinquentRows(raw.delinquency, propertyPortfolioIdx),
+      vacantUnits:       transformVacantRows(raw.vacancy, propertyPortfolioIdx),
+      unitTurns:         transformUnitTurnRows(raw.workOrders, propertyPortfolioIdx),
+      moveIns:           transformMoveInRows(),
+      renewalsExpiring:  transformRenewalsExpiringRows(raw.leaseExp, propertyPortfolioIdx),
+      renewalsNotice:    transformRenewalsNoticeRows(raw.leaseExp, propertyPortfolioIdx),
+      propertiesGained:  transformPropertyRows(raw.properties, 'gained', from, to),
+      propertiesLost:    transformPropertyRows(raw.properties, 'lost', from, to),
     },
   };
 }

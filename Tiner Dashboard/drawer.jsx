@@ -154,6 +154,11 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
   }
 
   if (kind === 'moveins') {
+    if (data.moveins?.coming_soon) {
+      title = 'Move-Ins';
+      sub = 'Coming soon from Aptly API';
+      body = emptyState('Move-in workflow timestamps live in Aptly. This panel will populate once the Aptly integration is connected.');
+    } else {
     const drillRows = filterByPortfolio(rows.moveIns);
     title = 'Move-Ins — last 30 days';
     sub = `${drillRows.length} completed · ${drillRows.filter(r => r.minutes < 5).length} suspected click-through · ${drillRows.filter(r => r.minutes > 24*60).length} delayed > 24h`;
@@ -180,16 +185,13 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
         </tbody>
       </table>
     );
+    }
   }
 
   if (kind === 'applications') {
-    title = 'Applications (grouped)';
-    sub = `${data.applications.total} groups · ${data.applications.approved} approved · ${data.applications.denied} denied`;
-    body = (
-      <div style={{ padding: 24, color: 'var(--text-muted)', fontSize: 13, lineHeight: 1.6 }}>
-        Live application table is wired to <code style={{ background: 'var(--surface-alt)', padding: '1px 5px', borderRadius: 3, fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>rental_applications</code> in production. Filters by portfolio: <strong>{portfolioName(portfolioId)}</strong>.
-      </div>
-    );
+    title = 'Applications';
+    sub = 'Coming soon from Aptly API';
+    body = emptyState('Application pipeline data will flow in from the Aptly API once that integration is connected.');
   }
 
   if (kind === 'renewals' || kind === 'renewals_outstanding' || kind === 'renewals_expiring' || kind === 'renewals_notice') {
