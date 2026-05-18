@@ -13,8 +13,7 @@ const TWEAKS_DEFAULTS = /*EDITMODE-BEGIN*/{
 function TinerLogo() {
   return (
     <div className="brand-logo">
-      <span className="tiner">TINER</span>
-      <span className="res">REAL ESTATE<br/>SERVICES</span>
+      <img src="tiner-logo.png" alt="Tiner Properties" className="brand-logo-img"/>
     </div>
   );
 }
@@ -218,7 +217,6 @@ function App() {
             <span className="dot"/>
             {range.label}
           </div>
-          <div className="user-chip">{window.TINER_CONFIG.user?.initials || 'U'}</div>
         </div>
       </header>
 
