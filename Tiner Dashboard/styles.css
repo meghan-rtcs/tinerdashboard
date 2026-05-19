@@ -889,7 +889,6 @@ html, body {
   pointer-events: none;
   white-space: nowrap;
   box-shadow: var(--shadow-md);
-  transform: translate(-50%, -110%);
   z-index: 10;
 }
 .chart-tooltip .t-row {

@@ -2,6 +2,15 @@
 
 const { useState: useStateC, useMemo: useMemoC, useRef: useRefC } = React;
 
+// Anchor the tooltip's horizontal transform based on its position within the
+// chart, so it never gets clipped by the card's overflow:hidden boundary.
+// leftPct is the data point's center as a 0–100 percentage of chart width.
+function tooltipTransform(leftPct) {
+  if (leftPct < 15) return 'translate(0, -110%)';
+  if (leftPct > 85) return 'translate(-100%, -110%)';
+  return 'translate(-50%, -110%)';
+}
+
 // =================== Line chart ===================
 // series: [{ name, color, data: [n,n,n...], dashed?, area? }]
 // labels: [string]
@@ -90,7 +99,7 @@ function LineChart({ series, labels, height = 200, yFormat = (v) => v, padding =
       </svg>
 
       {hoverX != null && (
-        <div className="chart-tooltip" style={{ left: (xAt(hoverX) / width) * 100 + '%', top: padding.top - 8 }}>
+        <div className="chart-tooltip" style={{ left: (xAt(hoverX) / width) * 100 + '%', top: padding.top - 8, transform: tooltipTransform((xAt(hoverX) / width) * 100) }}>
           <div style={{ marginBottom: 4, color: 'rgba(245,244,242,0.55)' }}>{labels[hoverX]}</div>
           {series.map((s, si) => (
             <div key={si} className="t-row">
@@ -192,7 +201,7 @@ function StackedAreaChart({ series, labels, height = 200, yFormat = (v) => v, pa
       </svg>
 
       {hoverX != null && (
-        <div className="chart-tooltip" style={{ left: (xAt(hoverX) / width) * 100 + '%', top: padding.top - 8 }}>
+        <div className="chart-tooltip" style={{ left: (xAt(hoverX) / width) * 100 + '%', top: padding.top - 8, transform: tooltipTransform((xAt(hoverX) / width) * 100) }}>
           <div style={{ marginBottom: 4, color: 'rgba(245,244,242,0.55)' }}>{labels[hoverX]}</div>
           {series.map((s, si) => (
             <div key={si} className="t-row">
@@ -274,7 +283,7 @@ function GroupedBars({ series, labels, height = 200, yFormat = (v) => v, padding
       </svg>
 
       {hover && (
-        <div className="chart-tooltip" style={{ left: (xAt(hover.col) + (series.length * barW) / 2) / width * 100 + '%', top: padding.top - 8 }}>
+        <div className="chart-tooltip" style={{ left: (xAt(hover.col) + (series.length * barW) / 2) / width * 100 + '%', top: padding.top - 8, transform: tooltipTransform((xAt(hover.col) + (series.length * barW) / 2) / width * 100) }}>
           <div style={{ marginBottom: 4, color: 'rgba(245,244,242,0.55)' }}>{labels[hover.col]}</div>
           <div className="t-row">
             <span className="swatch" style={{ background: series[hover.row].color }}/>
@@ -372,7 +381,7 @@ function LineChartWithThreshold({ series, labels, height = 200, threshold, thres
       </svg>
 
       {hoverX != null && (
-        <div className="chart-tooltip" style={{ left: (xAt(hoverX) / width) * 100 + '%', top: padding.top - 8 }}>
+        <div className="chart-tooltip" style={{ left: (xAt(hoverX) / width) * 100 + '%', top: padding.top - 8, transform: tooltipTransform((xAt(hoverX) / width) * 100) }}>
           <div style={{ marginBottom: 4, color: 'rgba(245,244,242,0.55)' }}>{labels[hoverX]}</div>
           {series.map((s, si) => {
             const v = s.data[hoverX];
