@@ -33,15 +33,20 @@ const RANGES = {
   ytd:     { label: 'Year to date' },
 };
 
-// Empty trend shape — used as a fallback when the trend fetch fails so the
-// charts can still render axes / legends without throwing.
-const EMPTY_TREND = {
-  renewals:    { expiring: [], renewed: [], notice: [], outstanding: [], rate: [] },
-  delinquency: { total: [], d0_30: [], d30_60: [], d60_90: [], d90: [], baby: [], resolved_mtd: [] },
-  turns:       { avg_days: [], completed: [], over_14: [] },
-  moveins:     { avg_minutes: [], completed: [], rushed: [] },
-  vacancy:     { occupancy: [], unrented: [] },
-};
+// Empty trend shape — used while the (slow) trend fetch is in flight and as
+// a fallback if it fails. Arrays are zero-filled to match `months` length so
+// charts render flat baselines instead of choking on NaN.
+function makeEmptyTrend(n) {
+  const z = () => Array(n).fill(0);
+  return {
+    renewals:    { expiring: z(), renewed: z(), notice: z(), outstanding: z(), rate: z() },
+    delinquency: { total: z(), d0_30: z(), d30_60: z(), d60_90: z(), d90: z(), baby: z(), resolved_mtd: z() },
+    turns:       { avg_days: z(), completed: z(), over_14: z() },
+    moveins:     { avg_minutes: z(), completed: z(), rushed: z() },
+    vacancy:     { occupancy: z(), unrented: z() },
+  };
+}
+const EMPTY_TREND = makeEmptyTrend(0);
 
 // Zeroed snapshot — used as initial state before the first API response and
 // as a fallback for portfolios with no data.
@@ -98,6 +103,7 @@ const EMPTY_ENVELOPE = {
 window.TINER_DATA = {
   RANGES,
   EMPTY_TREND,
+  makeEmptyTrend,
   EMPTY_SNAPSHOT,
   EMPTY_ROWS,
   EMPTY_ENVELOPE,

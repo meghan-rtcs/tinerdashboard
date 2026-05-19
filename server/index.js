@@ -91,7 +91,7 @@ function throttle() {
   return chain;
 }
 
-async function fetchFromAppFolio(report, params) {
+async function fetchFromAppFolio(report, params, attempt = 0) {
   await throttle();
   const v2Name = REPORT_MAP[report] || report;
   const url = `https://${APPFOLIO_SUBDOMAIN}.appfolio.com/api/v2/reports/${v2Name}.json`;
@@ -105,6 +105,15 @@ async function fetchFromAppFolio(report, params) {
     },
     body: JSON.stringify(body),
   });
+  // On 429 back off and retry up to 2 times. AppFolio's rate limiter is
+  // bursty — even within our 2.3s gap we can get throttled if a separate
+  // request stream (e.g. trends + snapshot in parallel) was hot.
+  if (res.status === 429 && attempt < 2) {
+    const backoff = 5000 * (attempt + 1);
+    console.warn(`[appfolio] 429 on ${report}, backing off ${backoff}ms (attempt ${attempt + 1})`);
+    await new Promise(r => setTimeout(r, backoff));
+    return fetchFromAppFolio(report, params, attempt + 1);
+  }
   const text = await res.text();
   let data;
   try { data = JSON.parse(text); } catch { data = { error: 'Non-JSON response', body: text.slice(0, 500) }; }
@@ -142,7 +151,24 @@ async function getCachedOrFetch(report, params) {
     }
   }
 
-  const fresh = await fetchFromAppFolio(report, params);
+  let fresh;
+  try {
+    fresh = await fetchFromAppFolio(report, params);
+  } catch (err) {
+    // Network blip — if we have ANY cached entry, return it stale rather than
+    // failing the whole dashboard.
+    if (cached.rowCount > 0 && cached.rows[0].status === 200) {
+      console.warn(`[cache] fetch failed for ${report}, serving stale:`, err.message);
+      return { status: 200, data: cached.rows[0].data, source: 'stale-cache' };
+    }
+    throw err;
+  }
+
+  // If fresh failed but we have a good cached copy, serve the cached copy.
+  if (fresh.status !== 200 && cached.rowCount > 0 && cached.rows[0].status === 200) {
+    console.warn(`[cache] fresh ${report} returned ${fresh.status}, serving stale cached copy`);
+    return { status: 200, data: cached.rows[0].data, source: 'stale-cache' };
+  }
 
   await pool.query(
     `INSERT INTO api_cache (report, params_hash, params, data, status, fetched_at)

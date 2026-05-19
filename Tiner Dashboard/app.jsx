@@ -33,9 +33,16 @@ function useDashboardData(portfolioId, rangeKey) {
     const req = ++reqRef.current;
     setState(s => ({ ...s, loading: true, error: null }));
     try {
+      // Phase 1: snapshot + drill-down rows (~30s). Show the page as soon as
+      // this lands so the user isn't staring at "Connecting…" for 2+ minutes.
       const envelope = await window.TINER_API.loadDashboard(portfolioId, rangeKey);
-      if (req !== reqRef.current) return; // stale response
+      if (req !== reqRef.current) return;
       setState({ loading: false, error: null, envelope, lastSyncedAt: new Date() });
+
+      // Phase 2: 12-month trends (~2 min). Merge into the envelope when done.
+      const trend = await window.TINER_API.loadDashboardTrends(portfolioId);
+      if (req !== reqRef.current) return;
+      setState(s => ({ ...s, envelope: { ...s.envelope, trend }, lastSyncedAt: new Date() }));
     } catch (err) {
       if (req !== reqRef.current) return;
       console.error('[Tiner] loadDashboard failed:', err);

@@ -607,16 +607,6 @@ async function loadDashboard(portfolioId, rangeKey) {
 
   const propertyPortfolioIdx = buildPropertyPortfolioIndex(raw.properties);
 
-  // Trends are expensive (N months × 5 reports); fetch separately and
-  // tolerate failures — the page should still render today's snapshot.
-  let trend = null;
-  try {
-    trend = await loadTrends(portfolioParam, window.TINER_CONFIG.trendMonths);
-  } catch (e) {
-    console.warn('Trend data unavailable:', e);
-    trend = window.TINER_DATA.EMPTY_TREND;
-  }
-
   return {
     portfolios: transformPortfolios(raw.properties),
     months:     rollingMonths(window.TINER_CONFIG.trendMonths),
@@ -629,7 +619,7 @@ async function loadDashboard(portfolioId, rangeKey) {
       applications: transformApplications(),
       properties:   transformProperties(raw.properties, from, to),
     },
-    trend,
+    trend: window.TINER_DATA.makeEmptyTrend(window.TINER_CONFIG.trendMonths),  // placeholder; loadDashboardTrends fills this in
     rows: {
       delinquentTenants: transformDelinquentRows(raw.delinquency, propertyPortfolioIdx),
       vacantUnits:       transformVacantRows(raw.vacancy, propertyPortfolioIdx),
@@ -643,10 +633,25 @@ async function loadDashboard(portfolioId, rangeKey) {
   };
 }
 
+// Trends are expensive (N months × 5 reports). Loaded as a second phase so the
+// snapshot can render immediately while charts fill in.
+async function loadDashboardTrends(portfolioId) {
+  const portfolioParam = portfolioId && portfolioId !== 'all'
+    ? { property_group_id: portfolioId }
+    : {};
+  try {
+    return await loadTrends(portfolioParam, window.TINER_CONFIG.trendMonths);
+  } catch (e) {
+    console.warn('Trend data unavailable:', e);
+    return window.TINER_DATA.makeEmptyTrend(window.TINER_CONFIG.trendMonths);
+  }
+}
+
 window.TINER_API = {
   ENDPOINTS,
   fetchReport,
   resolveRange,
   rollingMonths,
   loadDashboard,
+  loadDashboardTrends,
 };
