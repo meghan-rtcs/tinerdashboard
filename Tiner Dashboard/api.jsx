@@ -603,44 +603,7 @@ async function loadHistorySnapshots() {
     } catch { out[r] = []; }
   }));
 
-  // Renewals deserve real history. AppFolio's renewal_offers report DOES
-  // honor from_date/to_date (unlike as_of_date), so we make one call per
-  // rolling month with a monthly window. Each call returns the offers whose
-  // renewal_sent_date falls in that month, with their CURRENT outcome —
-  // which is exactly the "how did each cohort end up?" view we want.
-  // The proxy caches by params_hash so refetches are free.
-  try {
-    out.renewal_offers = await fetchRenewalsMonthly(window.TINER_CONFIG.trendMonths);
-  } catch (e) {
-    console.warn('renewal_offers monthly fetch failed:', e);
-  }
-
   return out;  // { delinquency: [{date, results}], unit_vacancy: [...], ... }
-}
-
-// Pull renewal_offers once per rolling month using from_date/to_date windows.
-// Returns the same shape as loadHistorySnapshots entries: [{date, results}].
-async function fetchRenewalsMonthly(monthCount) {
-  const pad = (n) => String(n).padStart(2, '0');
-  const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const now = new Date();
-  const windows = [];
-  for (let i = monthCount - 1; i >= 0; i--) {
-    const first = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const last  = new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
-    windows.push({ from: iso(first), to: iso(last) });
-  }
-  const results = await Promise.all(windows.map(async (w) => {
-    try {
-      const raw = await fetchReport(ENDPOINTS.renewal_offers,
-        { from_date: w.from, to_date: w.to });
-      return { date: w.to, results: raw?.results || [] };
-    } catch (e) {
-      console.warn(`renewal_offers ${w.from}..${w.to} failed:`, e);
-      return { date: w.to, results: [] };
-    }
-  }));
-  return results;
 }
 
 // For each rolling month (oldest first → current), pick the LATEST snapshot
@@ -699,37 +662,57 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
 
   const mDelinq  = pickMonthly(history.delinquency   || [], N);
   const mVac     = pickMonthly(history.unit_vacancy  || [], N);
-  const mOffers  = pickMonthly(history.renewal_offers || [], N);
   const mTickler = pickMonthly(history.tenant_tickler || [], N);
   const mTurnD   = pickMonthly(history.unit_turn_detail || [], N);
   const mWO      = pickMonthly(history.work_orders   || [], N);
 
+  // Renewals trend — built differently from the others. AppFolio ignores
+  // BOTH `as_of_date` AND `from_date`/`to_date` on the renewal_offers report,
+  // so monthly snapshots and monthly API calls both return the same data.
+  // But every offer row carries its own `renewal_sent_date` and current
+  // `status`, so we can bucket the LATEST snapshot's offers by sent-date
+  // into rolling months — that gives a real "how did each month's cohort
+  // perform?" trend without needing any historical query support.
+  const latestOffersSnap = (history.renewal_offers || []).slice().reverse().find(Boolean);
+  const allOffers = latestOffersSnap
+    ? dedupeRenewalOffers((latestOffersSnap.results || []).filter(matches))
+    : [];
+
   // How many distinct months across all reports have any real snapshot data?
   // AppFolio doesn't expose historical point-in-time data for delinquency,
-  // vacancy, renewals, etc — those trends can only be built from our own
-  // daily snapshots. So we report the count and the UI hides trend charts
-  // until we've accumulated at least 2 months of history.
-  const allBuckets = [mDelinq, mVac, mOffers, mTickler, mTurnD, mWO];
+  // vacancy, etc — those trends can only be built from our own daily
+  // snapshots. The UI hides trend charts until we've accumulated at least
+  // 2 months of history. Renewals always count as full history when we have
+  // any offers (since we synthesize per-month buckets from sent_date).
+  const allBuckets = [mDelinq, mVac, mTickler, mTurnD, mWO];
   const monthsWithData = new Set();
   allBuckets.forEach(buckets => buckets.forEach((b, idx) => { if (b) monthsWithData.add(idx); }));
+  if (allOffers.length) for (let i = 0; i < N; i++) monthsWithData.add(i);
   const historyMonths = monthsWithData.size;
 
   const filt = (snap) => snap ? (snap.results || []).filter(matches) : null;
 
-  const renSeries = mOffers.map((snap, idx) => {
-    const offers = filt(snap);
-    if (!offers) return { expiring: 0, renewed: 0, notice: 0, outstanding: 0, rate: 0 };
-    const dedup   = dedupeRenewalOffers(offers);
-    const renewed = dedup.filter(o => /^renewed$/i.test(o.status || '')).length;
-    const dnr     = dedup.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
-    const pending = dedup.filter(o => /pending/i.test(o.status || '')).length;
-    const offered = dedup.length;
-    // Notice given series — prefer the tenant_tickler snapshot for the same month.
+  // Bucket offers by the YYYY-MM of their renewal_sent_date.
+  const pad = (n) => String(n).padStart(2, '0');
+  const now = new Date();
+  const monthKeys = [];
+  for (let i = N - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    monthKeys.push(`${d.getFullYear()}-${pad(d.getMonth() + 1)}`);
+  }
+  const renSeries = monthKeys.map((mk, idx) => {
+    const inMonth = allOffers.filter(o => (o.renewal_sent_date || '').startsWith(mk));
+    const renewed = inMonth.filter(o => /^renewed$/i.test(o.status || '')).length;
+    const dnr     = inMonth.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
+    const pending = inMonth.filter(o => /pending/i.test(o.status || '')).length;
+    const offered = inMonth.length;
+    // Notice given — prefer tenant_tickler for the same month when present,
+    // otherwise fall back to the DNR count for that cohort.
     const ticklerSnap = mTickler[idx];
     const ticklerRows = ticklerSnap ? (ticklerSnap.results || []).filter(matches) : null;
     const noticeCount = ticklerRows
       ? ticklerRows.filter(t => /^notice$/i.test(t.event || '')).length
-      : dnr;  // fall back to "Did Not Renew" until tickler history exists
+      : dnr;
     return {
       expiring: offered, renewed, notice: noticeCount, outstanding: pending,
       rate: offered ? (renewed / offered) * 100 : 0,
