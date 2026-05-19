@@ -65,7 +65,7 @@ function TopStrip({ data, trend, onDrill }) {
       <StatCard
         label="Delinquency"
         value={fmt.moneyCompact(d.total_amount)}
-        sub={`${d.total_tenants} tenants · ${d.resolved_mtd} resolved MTD`}
+        sub={`${d.total_tenants} tenants · ${d.baby_count} baby balances`}
         deltaPct={delinqDelta}
         deltaInverted={true}
         accentColor={C.red}
@@ -89,12 +89,12 @@ function TopStrip({ data, trend, onDrill }) {
       />
       <StatCard
         label="Move-Ins — Avg Time"
-        value={data.moveins?.coming_soon ? '—' : fmt.duration(data.moveins.avg_minutes)}
-        sub={data.moveins?.coming_soon ? 'Coming soon · Aptly API' : `${data.moveins.completed_30d} completed · ${data.moveins.rushed_count} suspected click-through`}
+        value={'—'}
+        sub={`${data.moveins.completed_30d} completed (30d) · timing coming soon from Aptly`}
         accentColor={C.blue}
         sparkData={trend.moveins.avg_minutes}
         sparkColor={C.blue}
-        alert={!data.moveins?.coming_soon && data.moveins.rushed_count >= 2}
+        alert={false}
         onClick={() => onDrill('moveins')}
         icon={Icon.clock({ style: { color: C.blue } })}
       />
@@ -208,7 +208,7 @@ function DelinquencySection({ data, trend, months, onDrill }) {
     >
       <div className="kpi-strap">
         <span className="big bad">{fmt.money(d.total_amount, { cents: false })}</span>
-        <span className="lbl">{d.total_tenants} tenants · {fmt.money(d.net_pursuing, { cents: false })} actively pursuing</span>
+        <span className="lbl">{d.total_tenants} current/notice tenants with a balance</span>
       </div>
 
       {/* Trend: total $ stacked by bucket */}
@@ -260,34 +260,13 @@ function DelinquencySection({ data, trend, months, onDrill }) {
         <span><strong style={{ color: C.red }}>{d.large_count}</strong> large balances over $1k · {fmt.money(d.large_amount, { cents: false })} total</span>
       </div>
 
-      {/* Resolution status — how are they being resolved */}
-      <SubheadRow name="Resolution — how MTD delinquencies were handled"/>
-      <div className="res-grid" style={{ marginTop: 8 }}>
-        <div className="res-cell tone-good" onClick={() => onDrill('delinquency', 'res_paid')}>
-          <div className="lbl">{Icon.check()} Paid in full</div>
-          <div className="v">{d.paid_in_full_mtd}</div>
-          <div className="meta">tenants this month</div>
-        </div>
-        <div className="res-cell" onClick={() => onDrill('delinquency', 'res_plan')}>
-          <div className="lbl">Payment plan</div>
-          <div className="v" style={{ color: '#244a7a' }}>{d.payment_plan_mtd}</div>
-          <div className="meta">structured agreement</div>
-        </div>
-        <div className="res-cell tone-warn" onClick={() => onDrill('delinquency', 'res_partial')}>
-          <div className="lbl">Partial</div>
-          <div className="v">{d.partial_mtd}</div>
-          <div className="meta">some progress made</div>
-        </div>
-        <div className="res-cell tone-bad" onClick={() => onDrill('delinquency', 'evictions')}>
-          <div className="lbl">{Icon.warn()} In eviction</div>
-          <div className="v">{d.evictions_count}</div>
-          <div className="meta">{fmt.money(d.eviction_amount, { cents: false })}</div>
-        </div>
-      </div>
-
-      <MetricRow name="Total Eviction Amount" value={fmt.money(d.eviction_amount, { cents: false })} onClick={() => onDrill('delinquency', 'evictions')}/>
-      <MetricRow name="Total Delinquent Subsidy Amount" value={fmt.money(d.subsidy_amount, { cents: false })} onClick={() => onDrill('delinquency', 'subsidy')}/>
-      <MetricRow name="Net (Pursuing) Delinquency" value={fmt.money(d.net_pursuing, { cents: true })} sub="Total − Eviction − Subsidy" onClick={() => onDrill('pursuing')}/>
+      <SubheadRow name="Eviction"/>
+      <MetricRow
+        name="In Eviction"
+        value={`${d.evictions_count} · ${fmt.money(d.eviction_amount, { cents: false })}`}
+        sub="AppFolio in_collections = Yes (no native eviction flag in v2)"
+        onClick={() => onDrill('delinquency', 'evictions')}
+      />
     </SectionCard>
   );
 }
@@ -349,8 +328,38 @@ function UnitTurnsSection({ data, trend, months, rows, portfolioId, onDrill }) {
 
 // ================ Move-Ins (PRIORITY) — start/complete timing ================
 function MoveInsSection({ data, trend, months, rows, portfolioId, onDrill }) {
-  if (data.moveins?.coming_soon) return <ComingSoonSection title="Move-Ins" source="Aptly API"/>;
   const m = data.moveins;
+  if (m?.coming_soon) {
+    return (
+      <SectionCard title="Move-Ins" accent={C.blue} onExpand={() => onDrill('moveins')}>
+        <div className="kpi-strap">
+          <span className="big">{m.completed_30d}</span>
+          <span className="lbl">move-ins completed in the last 30 days · tenant tickler</span>
+        </div>
+        <div className="minigrid-3" style={{ marginTop: 12 }}>
+          <div className="minicard">
+            <div className="lbl">Avg minutes (start → complete)</div>
+            <div className="v" style={{ color: 'var(--text-muted)' }}>—</div>
+            <div className="meta">coming soon · Aptly</div>
+          </div>
+          <div className="minicard">
+            <div className="lbl">Suspected click-through</div>
+            <div className="v" style={{ color: 'var(--text-muted)' }}>—</div>
+            <div className="meta">coming soon · Aptly</div>
+          </div>
+          <div className="minicard">
+            <div className="lbl">Slow (&gt; 24h)</div>
+            <div className="v" style={{ color: 'var(--text-muted)' }}>—</div>
+            <div className="meta">coming soon · Aptly</div>
+          </div>
+        </div>
+        <div className="callout" style={{ marginTop: 14 }}>
+          <strong>Heads-up:</strong> the count above is real (from AppFolio's tenant tickler).
+          Timing metrics — average duration, 2–24h band, and rushed/slow flags — are tracked in Aptly and will appear here once that integration is wired up.
+        </div>
+      </SectionCard>
+    );
+  }
   const allMI = rows?.moveIns || [];
   const recent = (portfolioId === 'all' ? allMI : allMI.filter(x => x.portfolio === portfolioId)).slice(0, 8);
 
@@ -434,7 +443,7 @@ function MoveInsSection({ data, trend, months, rows, portfolioId, onDrill }) {
 function VacancySection({ data, trend, months, onDrill }) {
   const v = data.vacancy;
   const occupied = v.total_units - v.unrented;
-  const occupancy = (occupied / v.total_units) * 100;
+  const occupancy = v.total_units > 0 ? (occupied / v.total_units) * 100 : 0;
 
   const segments = [
     { value: occupied, color: C.blue, label: 'Occupied' },
@@ -484,7 +493,7 @@ function VacancySection({ data, trend, months, onDrill }) {
         <MetricRow name="# Vacant Unrented 60+ Days" value={fmt.num(v.unrented_60)} valueTone="bad" flagged={v.unrented_60 > 0} glyph={Icon.warn()} glyphTone="bad" onClick={() => onDrill('vacancy', 'unrented_60')}/>
         <MetricRow name="# Vacant Unrented READY" value={fmt.num(v.ready)} onClick={() => onDrill('vacancy', 'ready')}/>
         <MetricRow name="# Vacant READY 30+ Days" value={fmt.num(v.ready_30)} flagged={v.ready_30 > 0} onClick={() => onDrill('vacancy', 'ready_30')}/>
-        <MetricRow name="Avg. Days Vacant–Unrented (Ready→Move-in)" value={`${v.avg_days_vacant_ready.toFixed(1)} days`} onClick={() => onDrill('vacancy', 'ready')}/>
+        <MetricRow name="Avg. Days Vacant" value={`${v.avg_days_vacant.toFixed(1)} days`} sub="across all vacant units" onClick={() => onDrill('vacancy', 'unrented')}/>
         <MetricRow name="Units Posted to Website" glyph={Icon.tag()} value={`${v.posted_to_website} / ${v.unrented}`} onClick={() => onDrill('vacancy', 'posted')}/>
       </div>
     </SectionCard>

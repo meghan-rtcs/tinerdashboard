@@ -70,12 +70,8 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
     else if (filter === 'aging_60_90') { drillRows = drillRows.filter(t => t.bucket_60_90 > 0); label = 'Delinquent Tenants — 60–90 Days'; tableOpts = { amountField: 'bucket_60_90', amountLabel: '60–90 Balance' }; }
     else if (filter === 'aging_90') { drillRows = drillRows.filter(t => t.bucket_90 > 0); label = 'Delinquent Tenants — 90+ Days'; tableOpts = { amountField: 'bucket_90', amountLabel: '90+ Balance' }; }
     else if (filter === 'evictions') { drillRows = drillRows.filter(t => t.status === 'Eviction'); label = 'Evictions in Progress'; }
-    else if (filter === 'subsidy') { drillRows = drillRows.filter(t => t.subsidy_amount > 0); label = 'Delinquent Subsidy'; tableOpts = { amountField: 'subsidy_amount', amountLabel: 'Subsidy Owed' }; }
     else if (filter === 'baby_balances') { drillRows = drillRows.filter(t => t.balance < 200); label = 'Baby Balances (< $200)'; extraSub = `${drillRows.length} tenants under $200 — typically quick-to-resolve`; }
     else if (filter === 'large_balances') { drillRows = drillRows.filter(t => t.balance >= 1000); label = 'Large Balances (≥ $1k)'; }
-    else if (filter === 'res_paid') { drillRows = drillRows.filter(t => t.resolution === 'Paid'); label = 'Paid in Full — this month'; }
-    else if (filter === 'res_plan') { drillRows = drillRows.filter(t => t.resolution === 'Plan'); label = 'On a Payment Plan'; }
-    else if (filter === 'res_partial') { drillRows = drillRows.filter(t => t.resolution === 'Partial'); label = 'Partial Payments Received'; }
     if (filter && drillRows.length > 0) {
       const sum = drillRows.reduce((s, t) => s + (t[tableOpts.amountField] ?? t.balance), 0);
       extraSub = `${drillRows.length} tenants · ${fmt.money(sum, { cents: true })} ${tableOpts.amountLabel ? `in ${tableOpts.amountLabel.toLowerCase()}` : 'outstanding'}`;
@@ -87,19 +83,10 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
     body = renderTenantTable(drillRows, tableOpts);
   }
 
-  if (kind === 'pursuing') {
-    const drillRows = filterByPortfolio(rows.delinquentTenants)
-      .filter(t => Number(t.balance) > 0)
-      .filter(t => t.status !== 'Eviction' && t.subsidy_amount === 0);
-    title = 'Net Pursuing Delinquency';
-    sub = `${drillRows.length} tenants · ${fmt.money(data.delinquency.net_pursuing, { cents: true })} actively pursuing (excludes eviction balances and subsidies)`;
-    body = renderTenantTable(drillRows);
-  }
-
   if (kind === 'vacancy') {
     let drillRows = filterByPortfolio(rows.vacantUnits);
     let label = 'Vacant Units';
-    let extraSub = `${data.vacancy.unrented} unrented · avg ${data.vacancy.avg_days_vacant_ready.toFixed(1)} days ready`;
+    let extraSub = `${data.vacancy.unrented} unrented · avg ${data.vacancy.avg_days_vacant.toFixed(1)} days vacant`;
     if (filter === 'unrented') { drillRows = drillRows.filter(u => u.is_unrented); label = 'Total Vacant Unrented'; }
     else if (filter === 'rented_vacant') { drillRows = drillRows.filter(u => u.is_rented_vacant); label = 'Total Vacant Rented'; }
     else if (filter === 'unrented_60') { drillRows = drillRows.filter(u => u.is_unrented_60); label = '# Vacant Unrented 60+ Days'; }

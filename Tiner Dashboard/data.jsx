@@ -40,7 +40,7 @@ function makeEmptyTrend(n) {
   const z = () => Array(n).fill(0);
   return {
     renewals:    { expiring: z(), renewed: z(), notice: z(), outstanding: z(), rate: z() },
-    delinquency: { total: z(), d0_30: z(), d30_60: z(), d60_90: z(), d90: z(), baby: z(), resolved_mtd: z() },
+    delinquency: { total: z(), d0_30: z(), d30_60: z(), d60_90: z(), d90: z(), baby: z() },
     turns:       { avg_days: z(), completed: z(), over_14: z() },
     moveins:     { avg_minutes: z(), completed: z(), rushed: z() },
     vacancy:     { occupancy: z(), unrented: z() },
@@ -55,13 +55,11 @@ const EMPTY_SNAPSHOT = {
     total_tenants: 0, total_amount: 0, prior_total_amount: 0,
     d0_30: 0, d30_60: 0, d60_90: 0, d90: 0,
     baby_count: 0, baby_amount: 0, large_count: 0, large_amount: 0,
-    evictions_count: 0, eviction_amount: 0, subsidy_amount: 0,
-    net_pursuing: 0, resolved_mtd: 0,
-    paid_in_full_mtd: 0, payment_plan_mtd: 0, partial_mtd: 0,
+    evictions_count: 0, eviction_amount: 0,
   },
   vacancy: {
     total_units: 0, unrented: 0, ready: 0, ready_30: 0, unrented_60: 0,
-    avg_days_vacant_ready: 0, posted_to_website: 0,
+    avg_days_vacant: 0, posted_to_website: 0,
     vacant_units: 0, rented_vacant: 0, excluded_units: 0, excluded_properties: 0,
   },
   applications: { total: 0, approved: 0, pending: 0, denied: 0 },
@@ -71,7 +69,7 @@ const EMPTY_SNAPSHOT = {
     renewal_rate: 0, prior_renewal_rate: null,
   },
   turns: {
-    in_progress: 0, avg_days_active: 0,
+    in_progress: 0,
     completed_30d: 0, avg_days_completed_30d: 0,
     over_14_count: 0, over_14_pct_completed: 0,
   },
