@@ -322,6 +322,10 @@ function UnitTurnsSection({ data, trend, months, rows, portfolioId, onDrill }) {
         ))}
       </div>
 
+      <div className="callout" style={{ marginTop: 12 }}>
+        <strong>Heads-up:</strong> these numbers depend on the team using the Unit Turn feature in AppFolio correctly — opening a turn at move-out and closing it (turn end date) when the unit is ready. Missed or stale turns will skew the averages.
+      </div>
+
     </SectionCard>
   );
 }
