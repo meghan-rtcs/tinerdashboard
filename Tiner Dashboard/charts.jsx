@@ -292,6 +292,7 @@ function GroupedBars({ series, labels, height = 200, yFormat = (v) => v, padding
 function LineChartWithThreshold({ series, labels, height = 200, threshold, thresholdLabel, yFormat = (v) => v, badAboveThreshold = true, ...rest }) {
   const wrapRef = useRefC(null);
   const [width, setWidth] = useStateC(560);
+  const [hoverX, setHoverX] = useStateC(null);
 
   React.useEffect(() => {
     if (!wrapRef.current) return;
@@ -317,9 +318,17 @@ function LineChartWithThreshold({ series, labels, height = 200, threshold, thres
   const ticks = [];
   for (let i = 0; i <= 4; i++) ticks.push(min + (i * (max - min) / 4));
 
+  const onMove = (e) => {
+    const rect = wrapRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const idx = Math.round(((x - padding.left) / innerW) * (N - 1));
+    setHoverX(Math.max(0, Math.min(N - 1, idx)));
+  };
+  const onLeave = () => setHoverX(null);
+
   // Build threshold line + colored points (red if violating)
   return (
-    <div className="chart-frame" ref={wrapRef} style={{ position: 'relative' }}>
+    <div className="chart-frame" ref={wrapRef} style={{ position: 'relative' }} onMouseMove={onMove} onMouseLeave={onLeave}>
       <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
         {ticks.map((t, i) => (
           <g key={i}>
@@ -340,6 +349,11 @@ function LineChartWithThreshold({ series, labels, height = 200, threshold, thres
         <line x1={padding.left} x2={width - padding.right} y1={yAt(threshold)} y2={yAt(threshold)} stroke="var(--bad)" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.7"/>
         <text x={width - padding.right - 4} y={yAt(threshold) - 4} textAnchor="end" style={{ font: '600 10px Inter, sans-serif', fill: 'var(--bad)' }}>{thresholdLabel || `${threshold}`}</text>
 
+        {/* Hover crosshair */}
+        {hoverX != null && (
+          <line x1={xAt(hoverX)} x2={xAt(hoverX)} y1={padding.top} y2={height - padding.bottom} stroke="var(--text)" strokeWidth="1" strokeDasharray="2 3" opacity="0.35"/>
+        )}
+
         {series.map((s, si) => {
           const pts = s.data.map((v, i) => [xAt(i), yAt(v)]);
           const path = pts.map((p, i) => (i === 0 ? `M ${p[0]} ${p[1]}` : `L ${p[0]} ${p[1]}`)).join(' ');
@@ -349,12 +363,34 @@ function LineChartWithThreshold({ series, labels, height = 200, threshold, thres
               {pts.map((p, i) => {
                 const v = s.data[i];
                 const violates = badAboveThreshold ? v > threshold : v < threshold;
-                return <circle key={i} cx={p[0]} cy={p[1]} r="3" fill={violates ? 'var(--bad)' : s.color} stroke="#fff" strokeWidth="1.5"/>;
+                const isHover = hoverX === i;
+                return <circle key={i} cx={p[0]} cy={p[1]} r={isHover ? 4.5 : 3} fill={violates ? 'var(--bad)' : s.color} stroke="#fff" strokeWidth={isHover ? 2 : 1.5}/>;
               })}
             </g>
           );
         })}
       </svg>
+
+      {hoverX != null && (
+        <div className="chart-tooltip" style={{ left: (xAt(hoverX) / width) * 100 + '%', top: padding.top - 8 }}>
+          <div style={{ marginBottom: 4, color: 'rgba(245,244,242,0.55)' }}>{labels[hoverX]}</div>
+          {series.map((s, si) => {
+            const v = s.data[hoverX];
+            const violates = badAboveThreshold ? v > threshold : v < threshold;
+            return (
+              <div key={si} className="t-row">
+                <span className="swatch" style={{ background: violates ? 'var(--bad)' : s.color }}/>
+                <span className="t-label">{s.name}</span>
+                <span style={violates ? { color: 'var(--bad)', fontWeight: 600 } : null}>{yFormat(v)}</span>
+              </div>
+            );
+          })}
+          <div className="t-row" style={{ marginTop: 4, paddingTop: 4, borderTop: '1px solid rgba(245,244,242,0.18)', color: 'rgba(245,244,242,0.55)' }}>
+            <span className="t-label">{thresholdLabel || 'Target'}</span>
+            <span>{yFormat(threshold)}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
