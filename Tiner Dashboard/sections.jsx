@@ -34,7 +34,16 @@ function TopStrip({ data, trend, onDrill }) {
   const r = data.renewals;
 
   const delinqDelta = ((d.total_amount - d.prior_total_amount) / d.prior_total_amount) * 100;
-  const renewalDelta = r.renewal_rate - r.prior_renewal_rate;
+  // If we don't have a real prior rate (no prior window fetched), fall back
+  // to last month's trend snapshot rather than faking a 0% change.
+  const priorRate = (r.prior_renewal_rate != null)
+    ? r.prior_renewal_rate
+    : (trend.renewals.rate && trend.renewals.rate.length >= 2
+        ? trend.renewals.rate[trend.renewals.rate.length - 2]
+        : null);
+  const renewalDelta = (priorRate != null && priorRate > 0)
+    ? r.renewal_rate - priorRate
+    : null;
   const occupancyRate = ((v.total_units - v.unrented) / v.total_units) * 100;
 
   const turnsFlagged = t.avg_days_completed_30d > 14;
@@ -96,7 +105,6 @@ function TopStrip({ data, trend, onDrill }) {
 // ================ Lease Renewals (PRIORITY) ================
 function RenewalsSection({ data, trend, months, onDrill }) {
   const r = data.renewals;
-  const [view, setView] = uS('counts'); // 'counts' or 'rate'
 
   const renewedSeries = trend.renewals.renewed;
   const noticeSeries = trend.renewals.notice;
@@ -109,77 +117,63 @@ function RenewalsSection({ data, trend, months, onDrill }) {
       accent={C.good}
       priority
       onExpand={() => onDrill('renewals')}
-      action={(
-        <SegTabs value={view} onChange={setView} options={[
-          { value: 'counts', label: 'Counts' },
-          { value: 'rate',   label: 'Renewal rate' },
-        ]}/>
-      )}
     >
       <div className="kpi-strap">
         <span className="big good">{r.renewal_rate.toFixed(1)}%</span>
-        <span className="lbl">12-month renewal rate · {r.renewed} of {r.expiring} expiring leases this month</span>
+        <span className="lbl">Renewal rate · {r.renewed} renewed of {r.offered} offered</span>
       </div>
 
       <div className="chart-legend" style={{ marginBottom: 8 }}>
-        {view === 'counts' ? (
-          <React.Fragment>
-            <span className="lg"><span className="swatch" style={{ background: C.good }}/>Renewed</span>
-            <span className="lg"><span className="swatch" style={{ background: C.warn }}/>Notice given</span>
-            <span className="lg"><span className="swatch" style={{ background: C.red }}/>Outstanding</span>
-          </React.Fragment>
-        ) : (
-          <span className="lg"><span className="swatch" style={{ background: C.good }}/>% Renewed of expiring</span>
-        )}
+        <span className="lg"><span className="swatch" style={{ background: C.good }}/>Renewed</span>
+        <span className="lg"><span className="swatch" style={{ background: C.warn }}/>Notice given</span>
+        <span className="lg"><span className="swatch" style={{ background: C.red }}/>Outstanding</span>
       </div>
+      <StackedAreaChart
+        labels={months}
+        height={150}
+        yFormat={(v) => Math.round(v)}
+        series={[
+          { name: 'Renewed', color: C.good, data: renewedSeries },
+          { name: 'Notice given', color: C.warn, data: noticeSeries },
+          { name: 'Outstanding', color: C.red, data: outstandingSeries },
+        ]}
+      />
 
-      {view === 'counts' ? (
-        <StackedAreaChart
-          labels={months}
-          height={180}
-          yFormat={(v) => Math.round(v)}
-          series={[
-            { name: 'Renewed', color: C.good, data: renewedSeries },
-            { name: 'Notice given', color: C.warn, data: noticeSeries },
-            { name: 'Outstanding', color: C.red, data: outstandingSeries },
-          ]}
-        />
-      ) : (
-        <LineChart
-          labels={months}
-          height={180}
-          yFormat={(v) => v.toFixed(0) + '%'}
-          maxOverride={100}
-          minOverride={50}
-          series={[
-            { name: 'Renewal rate', color: C.good, data: rateSeries, area: true },
-          ]}
-        />
-      )}
+      <div className="chart-legend" style={{ margin: '12px 0 8px' }}>
+        <span className="lg"><span className="swatch" style={{ background: C.good }}/>Renewal rate (% of offered)</span>
+      </div>
+      <LineChart
+        labels={months}
+        height={110}
+        yFormat={(v) => v.toFixed(0) + '%'}
+        maxOverride={100}
+        minOverride={0}
+        series={[
+          { name: 'Renewal rate', color: C.good, data: rateSeries, area: true },
+        ]}
+      />
 
       <div className="minigrid-3" style={{ marginTop: 14 }}>
         <div className="minicard" onClick={() => onDrill('renewals_expiring')}>
           <div className="lbl">Expiring next 30d</div>
           <div className="v">{r.expiring}</div>
-          <div className="meta">excludes M2M Authorized</div>
+          <div className="meta">from lease expiration detail</div>
         </div>
         <div className="minicard" onClick={() => onDrill('renewals_notice')}>
           <div className="lbl" style={{ color: C.warn }}>Notice given</div>
           <div className="v" style={{ color: C.warn }}>{r.notice_given}</div>
-          <div className="meta">future move-out scheduled</div>
+          <div className="meta">tenant tickler · status Notice</div>
         </div>
         <div className="minicard" onClick={() => onDrill('renewals_outstanding')}>
           <div className="lbl" style={{ color: C.red }}>Outstanding</div>
           <div className="v" style={{ color: C.red }}>{r.outstanding}</div>
-          <div className="meta">no response yet</div>
+          <div className="meta">offered, no response yet</div>
         </div>
       </div>
 
       <div className="callout">
-        <strong>Trend:</strong> {trend.renewals.rate[11] > trend.renewals.rate[0]
-          ? `Renewal rate is up ${(trend.renewals.rate[11] - trend.renewals.rate[0]).toFixed(1)}pp YoY — strongest in 12 months.`
-          : `Renewal rate down ${(trend.renewals.rate[0] - trend.renewals.rate[11]).toFixed(1)}pp YoY — review outreach cadence.`}
-        {r.m2m_authorized > 0 && ` ${r.m2m_authorized} tenants on M2M Authorized are excluded from this count.`}
+        <strong>MTM Leases:</strong> {r.mtm_leases} currently month-to-month.
+        {' '}<strong>Did Not Renew:</strong> {r.did_not_renew} in this window.
       </div>
     </SectionCard>
   );

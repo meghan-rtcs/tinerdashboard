@@ -47,9 +47,13 @@ const REPORT_MAP = {
   unit_vacancy:         'unit_vacancy',
   unit_directory:       'unit_directory',
   lease_expirations:    'lease_expiration_detail',
+  lease_expiration_detail: 'lease_expiration_detail',
   renewal_offers:       'renewal_summary',
+  renewal_summary:      'renewal_summary',
   work_orders:          'work_order',
+  unit_turn_detail:     'unit_turn_detail',
   tenant_directory:     'tenant_directory',
+  tenant_tickler:       'tenant_tickler',
   rental_applications:  'rental_applications',
 };
 const ALLOWED_REPORTS = new Set(Object.keys(REPORT_MAP));
@@ -271,7 +275,8 @@ app.get('/api/appfolio/:report', async (req, res) => {
 // reports don't honor historical `as_of_to`. The cron populates this table
 // once per day; over time the trend chart builds out a true history.
 const HISTORY_ALLOWED_REPORTS = new Set([
-  'delinquency', 'unit_vacancy', 'renewal_offers', 'work_orders', 'lease_expirations',
+  'delinquency', 'unit_vacancy', 'renewal_offers', 'work_orders',
+  'lease_expirations', 'unit_turn_detail', 'tenant_tickler',
 ]);
 app.get('/api/history/:report', async (req, res) => {
   const { report } = req.params;
@@ -360,6 +365,8 @@ async function runDailySnapshot() {
     'lease_expirations',
     'renewal_offers',
     'work_orders',
+    'unit_turn_detail',
+    'tenant_tickler',
     'tenant_directory',
     'rental_applications',
     'property_directory',
@@ -419,7 +426,7 @@ async function ensureTodaySnapshot() {
   const today = todayInLA();  // match the cron's timezone
   // We consider "today" captured only if EVERY report we snapshot has a row.
   // A partial earlier run (e.g. rate-limited) shouldn't block a re-run.
-  const REPORTS_TO_SNAPSHOT_COUNT = 9;  // keep in sync with runDailySnapshot
+  const REPORTS_TO_SNAPSHOT_COUNT = 11;  // keep in sync with runDailySnapshot
   const existing = await pool.query(
     `SELECT COUNT(DISTINCT report)::int AS n FROM daily_snapshots WHERE snapshot_date = $1`,
     [today]

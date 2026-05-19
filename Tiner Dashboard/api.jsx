@@ -44,9 +44,11 @@ const ENDPOINTS = {
   // Lease renewals & expirations
   lease_expirations:  'lease_expirations',      // expiring leases (next 30d / range)
   renewal_offers:     'renewal_offers',         // sent / accepted / outstanding
+  tenant_tickler:     'tenant_tickler',         // tenant events (Notice / Move-in / Move-out)
 
-  // Unit turns (work orders tagged as "Unit Turn")
-  work_orders:        'work_orders',            // we filter category = "Unit Turn"
+  // Unit turns — use unit_turn_detail (total_days_to_complete field)
+  unit_turn_detail:   'unit_turn_detail',
+  work_orders:        'work_orders',            // legacy — kept for trend backfill
 
   // Move-ins (workflow task timings)
   move_in_workflow:   'tenant_directory',       // move-in task start/complete timestamps
@@ -302,61 +304,105 @@ function transformVacantRows(raw, propertyPortfolioIdx) {
   });
 }
 
-// Renewal rate formula (drives the headline % the user sees):
-//   decided   = offers with a definitive outcome (Renewed + Did Not Renew + Month To Month)
-//   retained  = Renewed + Month To Month   (both keep the tenant)
-//   rate      = retained / decided * 100
-//   Pending offers are excluded from the denominator so the % isn't dragged down
-//   by in-flight decisions.
-function transformRenewals(expRaw, offerRaw, priorOfferRaw) {
-  const offers = offerRaw?.results || [];
-  const renewedFull = offers.filter(o => /^renewed$/i.test(o.status || '')).length;
-  const m2m         = offers.filter(o => /month\s*to\s*month/i.test(o.status || '')).length;
+// Dedupe renewal_summary rows by lease (same unit/lease may appear under both
+// Pending and Renewed — keep the FINAL status). Priority highest → lowest:
+//   Renewed > Did Not Renew > Month To Month > Pending
+const RENEWAL_STATUS_PRIORITY = { renewed: 4, 'did not renew': 3, 'month to month': 2, pending: 1 };
+function statusRank(s) {
+  const k = String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  return RENEWAL_STATUS_PRIORITY[k] || 0;
+}
+function dedupeRenewalOffers(offers) {
+  const byLease = new Map();
+  for (let i = 0; i < offers.length; i++) {
+    const o = offers[i];
+    // Prefer lease_uuid; fall back to occupancy+lease_end; if BOTH are
+    // missing, fall back to the row index so we never silently collapse
+    // unrelated rows into one bucket.
+    const hasFallback = o.occupancy_id || o.lease_end;
+    const key = o.lease_uuid
+      || (hasFallback ? `${o.occupancy_id || ''}|${o.lease_end || ''}` : `__row_${i}`);
+    const existing = byLease.get(key);
+    if (!existing || statusRank(o.status) > statusRank(existing.status)) {
+      byLease.set(key, o);
+    }
+  }
+  return [...byLease.values()];
+}
+
+// Renewals — sources:
+//   • renewal_summary       → Renewed / Did Not Renew / Pending / MTM counts + rate
+//   • lease_expiration_detail → Expiring count + MTM lease count
+//   • tenant_tickler        → Notice given (event = "Notice")
+//
+// Renewal rate = renewed / offered × 100, where `offered` is all dedup'd rows.
+function transformRenewals(leaseExpRaw, offerRaw, ticklerRaw, priorOfferRaw) {
+  const offers = dedupeRenewalOffers(offerRaw?.results || []);
+  const renewed     = offers.filter(o => /^renewed$/i.test(o.status || '')).length;
   const didNotRenew = offers.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
   const pending     = offers.filter(o => /pending/i.test(o.status || '')).length;
-  const retained    = renewedFull + m2m;
-  const decided     = retained + didNotRenew;
-  const rate        = decided ? (retained / decided) * 100 : 0;
+  const offered     = offers.length;
+  const rate        = offered ? (renewed / offered) * 100 : 0;
 
-  let priorRate = rate;
+  // Prior rate: only set if we were given a separate prior window. Otherwise
+  // leave null so the UI suppresses the delta (don't fake a 0% change).
+  let priorRate = null;
   if (priorOfferRaw?.results) {
-    const po = priorOfferRaw.results;
-    const pR = po.filter(o => /^renewed$/i.test(o.status || '')).length
-             + po.filter(o => /month\s*to\s*month/i.test(o.status || '')).length;
-    const pD = pR + po.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
-    priorRate = pD ? (pR / pD) * 100 : 0;
+    const po = dedupeRenewalOffers(priorOfferRaw.results);
+    const pR = po.filter(o => /^renewed$/i.test(o.status || '')).length;
+    priorRate = po.length ? (pR / po.length) * 100 : 0;
   }
 
-  // Notice given comes from lease_expirations.move_out (when set) — fall back
-  // to "Did Not Renew" offers since the property's notice_given_date field is
-  // unreliably populated.
-  const exp = expRaw?.results || [];
-  const noticeFromLeases = exp.filter(e => !!e.move_out).length;
-  const notice_given = noticeFromLeases || didNotRenew;
+  // Expiring leases & MTM count from lease_expiration_detail.
+  const leases = leaseExpRaw?.results || [];
+  const mtmLeases = leases.filter(l => /month.to.month/i.test(l.lease_expires_month || '')).length;
+  // Expiring in the next 30 days — by actual lease_expires date.
+  const today = new Date();
+  const in30 = new Date(today); in30.setDate(in30.getDate() + 30);
+  const expiringNext30 = leases.filter(l => {
+    if (!l.lease_expires) return false;
+    const d = new Date(l.lease_expires);
+    return d >= today && d <= in30;
+  }).length;
+
+  // Notice given from tenant_tickler (event = "Notice").
+  const tickler = ticklerRaw?.results || [];
+  const noticeGiven = tickler.filter(t => /^notice$/i.test(t.event || '')).length;
 
   return {
-    expiring: offers.length,           // total offers issued in the window
-    renewed: renewedFull,
-    notice_given,
+    offered,                  // total dedup'd offers in the window
+    expiring: expiringNext30, // expiring next 30 days (lease_expiration_detail)
+    renewed,
+    did_not_renew: didNotRenew,
+    notice_given: noticeGiven,
     outstanding: pending,
-    m2m_authorized: m2m,
+    mtm_leases: mtmLeases,    // total leases currently month-to-month
     renewal_rate: rate,
     prior_renewal_rate: priorRate,
   };
 }
 
 function transformRenewalsExpiringRows(raw, propertyPortfolioIdx) {
-  return (raw?.results || []).map((r, i) => ({
-    id: r.occupancy_id || i,
-    tenant: r.tenant_name || '—',
-    unit: r.unit || '—',
-    portfolio: propertyPortfolioIdx?.get(r.property_id) || 'ungrouped',
-    lease_to: r.lease_expires || '—',
-    move_out: r.move_out || null,
-    intent: r.move_out ? 'Move-out'
-          : /renewed/i.test(r.status || '') ? 'Renew'
-          : r.status || 'Undecided',
-  }));
+  // KPI says "expiring next 30 days" — drill rows must match.
+  const today = new Date();
+  const in30 = new Date(today); in30.setDate(in30.getDate() + 30);
+  return (raw?.results || [])
+    .filter(r => {
+      if (!r.lease_expires) return false;
+      const d = new Date(r.lease_expires);
+      return d >= today && d <= in30;
+    })
+    .map((r, i) => ({
+      id: r.occupancy_id || i,
+      tenant: r.tenant_name || '—',
+      unit: r.unit || '—',
+      portfolio: propertyPortfolioIdx?.get(r.property_id) || 'ungrouped',
+      lease_to: r.lease_expires || '—',
+      move_out: r.move_out || null,
+      intent: r.move_out ? 'Move-out'
+            : /renewed/i.test(r.status || '') ? 'Renew'
+            : r.status || 'Undecided',
+    }));
 }
 
 function transformRenewalsNoticeRows(raw, propertyPortfolioIdx) {
@@ -372,58 +418,63 @@ function transformRenewalsNoticeRows(raw, propertyPortfolioIdx) {
     }));
 }
 
-// AppFolio "open" work orders never carry status="Completed" — once a WO finishes
-// it drops off the report unless completed_on/work_completed_on/canceled_on is set.
-// So: active = open (no completion/cancel date), completed = completed_on set,
-// days_open = (today - created_at) for active, (completed_on - created_at) for completed.
+// Unit Turns — use the unit_turn_detail report which exposes
+// `total_days_to_complete` directly. Completed turns have it populated;
+// active turns have it null and a `move_out_date` we can measure from.
 const DAYS_BETWEEN = (a, b) => {
   if (!a || !b) return 0;
   return Math.max(0, Math.round((new Date(b) - new Date(a)) / 86400000));
 };
+// Legacy work_order helpers — used only by the trend builder (historical
+// snapshots predate the unit_turn_detail rollout).
 const isUnitTurn = (w) => /unit\s*turn/i.test(w.work_order_type || '') || !!w.unit_turn_id;
 const isCompleted = (w) => !!(w.completed_on || w.work_completed_on);
 const isCanceled  = (w) => !!w.canceled_on;
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
 function transformUnitTurns(raw) {
-  const all = (raw?.results || []).filter(isUnitTurn);
-  const completed = all.filter(w => isCompleted(w) && !isCanceled(w));
-  const active = all.filter(w => !isCompleted(w) && !isCanceled(w));
+  const rows = raw?.results || [];
   const target = window.TINER_CONFIG.thresholds.unitTurnDaysTarget;
+  const today = todayISO();
 
-  const daysActive    = (w) => DAYS_BETWEEN(w.created_at, todayISO());
-  const daysCompleted = (w) => DAYS_BETWEEN(w.created_at, w.completed_on || w.work_completed_on);
+  // Active = total_days_to_complete is null/undefined (turn still open).
+  // Completed = field is populated (including 0, e.g. same-day turns).
+  const isComplete = (r) => r.total_days_to_complete !== null && r.total_days_to_complete !== undefined && r.total_days_to_complete !== '';
+  const completed = rows.filter(isComplete);
+  const active = rows.filter(r => !isComplete(r));
+
+  const daysActive = (r) => DAYS_BETWEEN(r.move_out_date, today);
   const avg = (arr, fn) => arr.length ? arr.reduce((s, x) => s + fn(x), 0) / arr.length : 0;
 
   return {
     in_progress: active.length,
-    avg_days_active: avg(active, daysActive),
+    avg_days_active: avg(active.filter(r => r.move_out_date), daysActive),
     completed_30d: completed.length,
-    avg_days_completed_30d: avg(completed, daysCompleted),
-    over_14_count: active.filter(w => daysActive(w) > target).length,
+    avg_days_completed_30d: avg(completed, (r) => Number(r.total_days_to_complete)),
+    over_14_count: active.filter(r => daysActive(r) > target).length,
     over_14_pct_completed: completed.length
-      ? (completed.filter(w => daysCompleted(w) > target).length / completed.length) * 100
+      ? (completed.filter(r => Number(r.total_days_to_complete) > target).length / completed.length) * 100
       : 0,
   };
 }
 
 function transformUnitTurnRows(raw, propertyPortfolioIdx) {
   const target = window.TINER_CONFIG.thresholds.unitTurnDaysTarget;
+  const today = todayISO();
   return (raw?.results || [])
-    .filter(isUnitTurn)
-    .filter(w => !isCompleted(w) && !isCanceled(w))
-    .map((w, i) => {
-      const da = DAYS_BETWEEN(w.created_at, todayISO());
+    .filter(r => r.total_days_to_complete === null || r.total_days_to_complete === undefined || r.total_days_to_complete === '')  // active only
+    .map((r, i) => {
+      const da = DAYS_BETWEEN(r.move_out_date, today);
       return {
-        id: w.work_order_id || i,
-        unit: w.unit_name || w.unit_address || '—',
-        portfolio: propertyPortfolioIdx?.get(w.property_id) || 'ungrouped',
-        started: w.created_at || '—',
+        id: r.unit_turn_id || i,
+        unit: r.unit || r.property || '—',
+        portfolio: propertyPortfolioIdx?.get(r.property_id) || 'ungrouped',
+        started: r.move_out_date || '—',
         days_active: da,
-        status: w.status || 'In Progress',
-        stage: w.unit_turn_category || w.work_order_issue || w.status || 'In Progress',
+        status: 'In Progress',
+        stage: r.expected_move_in_date ? `Expected move-in ${r.expected_move_in_date}` : 'In Progress',
         flagged: da > target,
-        last_update: w.scheduled_start || w.estimated_on || w.created_at || '—',
+        last_update: r.turn_end_date || r.expected_move_in_date || r.move_out_date || '—',
       };
     });
 }
@@ -489,7 +540,8 @@ function transformPropertyRows(raw, kind, rangeStart, rangeEnd) {
 // return today's data N times. The cron writes one row per day; over time the
 // trend chart fills in with real history.
 async function loadHistorySnapshots() {
-  const reports = ['delinquency', 'unit_vacancy', 'renewal_offers', 'work_orders'];
+  const reports = ['delinquency', 'unit_vacancy', 'renewal_offers', 'work_orders',
+                   'lease_expirations', 'unit_turn_detail', 'tenant_tickler'];
   const base = (window.TINER_CONFIG.apiBase || '/api/appfolio').replace(/\/api\/appfolio$/, '');
   const out = {};
   await Promise.all(reports.map(async (r) => {
@@ -529,32 +581,50 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
   const matches = (r) => portfolioId === 'all'
     || (propertyPortfolioIdx.get(r.property_id) || 'ungrouped') === portfolioId;
 
-  const mDelinq = pickMonthly(history.delinquency   || [], N);
-  const mVac    = pickMonthly(history.unit_vacancy  || [], N);
-  const mOffers = pickMonthly(history.renewal_offers || [], N);
-  const mWO     = pickMonthly(history.work_orders   || [], N);
+  const mDelinq  = pickMonthly(history.delinquency   || [], N);
+  const mVac     = pickMonthly(history.unit_vacancy  || [], N);
+  const mOffers  = pickMonthly(history.renewal_offers || [], N);
+  const mTickler = pickMonthly(history.tenant_tickler || [], N);
+  const mTurnD   = pickMonthly(history.unit_turn_detail || [], N);
+  const mWO      = pickMonthly(history.work_orders   || [], N);
 
   const filt = (snap) => snap ? (snap.results || []).filter(matches) : null;
 
-  const renSeries = mOffers.map(snap => {
+  const renSeries = mOffers.map((snap, idx) => {
     const offers = filt(snap);
     if (!offers) return { expiring: 0, renewed: 0, notice: 0, outstanding: 0, rate: 0 };
-    const renewed = offers.filter(o => /^renewed$/i.test(o.status || '')).length;
-    const m2m     = offers.filter(o => /month\s*to\s*month/i.test(o.status || '')).length;
-    const dnr     = offers.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
-    const pending = offers.filter(o => /pending/i.test(o.status || '')).length;
-    const retained = renewed + m2m;
-    const decided  = retained + dnr;
+    const dedup   = dedupeRenewalOffers(offers);
+    const renewed = dedup.filter(o => /^renewed$/i.test(o.status || '')).length;
+    const dnr     = dedup.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
+    const pending = dedup.filter(o => /pending/i.test(o.status || '')).length;
+    const offered = dedup.length;
+    // Notice given series — prefer the tenant_tickler snapshot for the same month.
+    const ticklerSnap = mTickler[idx];
+    const ticklerRows = ticklerSnap ? (ticklerSnap.results || []).filter(matches) : null;
+    const noticeCount = ticklerRows
+      ? ticklerRows.filter(t => /^notice$/i.test(t.event || '')).length
+      : dnr;  // fall back to "Did Not Renew" until tickler history exists
     return {
-      expiring: offers.length, renewed, notice: dnr, outstanding: pending,
-      rate: decided ? (retained / decided) * 100 : 0,
+      expiring: offered, renewed, notice: noticeCount, outstanding: pending,
+      rate: offered ? (renewed / offered) * 100 : 0,
     };
   });
 
-  const turnDone = (snap) => {
-    const wo = filt(snap);
+  // Unit turns trend — prefer unit_turn_detail snapshots when present, fall
+  // back to legacy work_orders rows for older history.
+  const turnCompletedRows = (idx) => {
+    const td = mTurnD[idx];
+    if (td) {
+      const rows = (td.results || []).filter(matches);
+      return rows
+        .filter(r => Number(r.total_days_to_complete) > 0)
+        .map(r => ({ days: Number(r.total_days_to_complete) }));
+    }
+    const wo = mWO[idx];
     if (!wo) return null;
-    return wo.filter(w => isUnitTurn(w) && isCompleted(w) && !isCanceled(w));
+    const c = (wo.results || []).filter(matches)
+      .filter(w => isUnitTurn(w) && isCompleted(w) && !isCanceled(w));
+    return c.map(w => ({ days: DAYS_BETWEEN(w.created_at, w.completed_on || w.work_completed_on) }));
   };
 
   return {
@@ -578,14 +648,14 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
       resolved_mtd: mDelinq.map(() => 0),
     },
     turns: {
-      avg_days: mWO.map(s => {
-        const c = turnDone(s);
+      avg_days: mWO.map((_, idx) => {
+        const c = turnCompletedRows(idx);
         if (!c || !c.length) return 0;
-        return c.reduce((a, w) => a + DAYS_BETWEEN(w.created_at, w.completed_on || w.work_completed_on), 0) / c.length;
+        return c.reduce((a, x) => a + x.days, 0) / c.length;
       }),
-      completed: mWO.map(s => (turnDone(s) || []).length),
-      over_14:   mWO.map(s => (turnDone(s) || []).filter(w =>
-        DAYS_BETWEEN(w.created_at, w.completed_on || w.work_completed_on) > cfg.thresholds.unitTurnDaysTarget
+      completed: mWO.map((_, idx) => (turnCompletedRows(idx) || []).length),
+      over_14:   mWO.map((_, idx) => (turnCompletedRows(idx) || []).filter(x =>
+        x.days > cfg.thresholds.unitTurnDaysTarget
       ).length),
     },
     moveins: { avg_minutes: Array(N).fill(0), completed: Array(N).fill(0), rushed: Array(N).fill(0) },
@@ -613,13 +683,23 @@ async function loadDashboard(rangeKey) {
   const { from, to } = resolveRange(rangeKey);
   const reportParams = { from_date: from, to_date: to };
 
+  // Renewals/lease-exp need a wider window than the toolbar range so the
+  // KPI numbers reflect the full ~13-month renewal cycle, not just the last
+  // 30 days (which would show ~0 offers for most ranges).
+  const today = new Date();
+  const isoDate = (d) => d.toISOString().slice(0, 10);
+  const back13mo = new Date(today.getFullYear(), today.getMonth() - 12, 1);
+  const fwd6mo   = new Date(today.getFullYear(), today.getMonth() + 6, 0);
+  const renewalParams = { from_date: isoDate(back13mo), to_date: isoDate(fwd6mo) };
+
   const raw = await fetchMany({
     delinquency:  fetchReport(ENDPOINTS.delinquency, reportParams),
     vacancy:      fetchReport(ENDPOINTS.unit_vacancy, reportParams),
     units:        fetchReport(ENDPOINTS.unit_directory, {}),
-    leaseExp:     fetchReport(ENDPOINTS.lease_expirations, reportParams),
-    renewalOff:   fetchReport(ENDPOINTS.renewal_offers, reportParams),
-    workOrders:   fetchReport(ENDPOINTS.work_orders, reportParams),
+    leaseExp:     fetchReport(ENDPOINTS.lease_expirations, renewalParams),
+    renewalOff:   fetchReport(ENDPOINTS.renewal_offers, renewalParams),
+    tickler:      fetchReport(ENDPOINTS.tenant_tickler, {}),
+    unitTurns:    fetchReport(ENDPOINTS.unit_turn_detail, {}),
     properties:   fetchReport(ENDPOINTS.property_directory, {}),
   });
 
@@ -669,7 +749,8 @@ function computeViewForPortfolio(envelope, portfolioId) {
   const fUnits   = filterResults(raw.units);
   const fLeases  = filterResults(raw.leaseExp);
   const fOffers  = filterResults(raw.renewalOff);
-  const fWO      = filterResults(raw.workOrders);
+  const fTickler = filterResults(raw.tickler);
+  const fTurns   = filterResults(raw.unitTurns);
 
   // Properties: filter by PORTFOLIO_KEY since they don't have property_id.
   const fProps = {
@@ -682,8 +763,8 @@ function computeViewForPortfolio(envelope, portfolioId) {
     snapshot: {
       delinquency:  transformDelinquency(fDelinq),
       vacancy:      transformVacancy(fVac, fUnits, propertyPortfolioIdx),
-      renewals:     transformRenewals(fLeases, fOffers),
-      turns:        transformUnitTurns(fWO),
+      renewals:     transformRenewals(fLeases, fOffers, fTickler),
+      turns:        transformUnitTurns(fTurns),
       moveins:      transformMoveIns(),
       applications: transformApplications(),
       properties:   transformProperties(fProps, range.from, range.to),
@@ -691,7 +772,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
     rows: {
       delinquentTenants: transformDelinquentRows(fDelinq, propertyPortfolioIdx),
       vacantUnits:       transformVacantRows(fVac, propertyPortfolioIdx),
-      unitTurns:         transformUnitTurnRows(fWO, propertyPortfolioIdx),
+      unitTurns:         transformUnitTurnRows(fTurns, propertyPortfolioIdx),
       moveIns:           transformMoveInRows(),
       renewalsExpiring:  transformRenewalsExpiringRows(fLeases, propertyPortfolioIdx),
       renewalsNotice:    transformRenewalsNoticeRows(fLeases, propertyPortfolioIdx),

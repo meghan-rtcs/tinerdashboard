@@ -58,7 +58,10 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
   };
 
   if (kind === 'delinquency') {
-    let drillRows = filterByPortfolio(rows.delinquentTenants);
+    // Drop $0 balances from every delinquency view — AppFolio sometimes returns
+    // rows with a zero or negative balance (credits / fully resolved) that
+    // shouldn't show up in the drill-down list.
+    let drillRows = filterByPortfolio(rows.delinquentTenants).filter(t => Number(t.balance) > 0);
     let label = 'Delinquent Tenants';
     let extraSub = `${data.delinquency.total_tenants} tenants · ${fmt.money(data.delinquency.total_amount, { cents: true })} outstanding`;
     let tableOpts = {};
@@ -85,7 +88,9 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
   }
 
   if (kind === 'pursuing') {
-    const drillRows = filterByPortfolio(rows.delinquentTenants).filter(t => t.status !== 'Eviction' && t.subsidy_amount === 0);
+    const drillRows = filterByPortfolio(rows.delinquentTenants)
+      .filter(t => Number(t.balance) > 0)
+      .filter(t => t.status !== 'Eviction' && t.subsidy_amount === 0);
     title = 'Net Pursuing Delinquency';
     sub = `${drillRows.length} tenants · ${fmt.money(data.delinquency.net_pursuing, { cents: true })} actively pursuing (excludes eviction balances and subsidies)`;
     body = renderTenantTable(drillRows);

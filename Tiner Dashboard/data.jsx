@@ -66,8 +66,9 @@ const EMPTY_SNAPSHOT = {
   },
   applications: { total: 0, approved: 0, pending: 0, denied: 0 },
   renewals: {
-    expiring: 0, renewed: 0, notice_given: 0, outstanding: 0,
-    m2m_authorized: 0, renewal_rate: 0, prior_renewal_rate: 0,
+    offered: 0, expiring: 0, renewed: 0, did_not_renew: 0,
+    notice_given: 0, outstanding: 0, mtm_leases: 0,
+    renewal_rate: 0, prior_renewal_rate: null,
   },
   turns: {
     in_progress: 0, avg_days_active: 0,
