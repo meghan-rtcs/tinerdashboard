@@ -258,7 +258,7 @@ function App() {
             <div className="grid">
               {/* Priority row 1 */}
               <RenewalsSection data={data} trend={trend} months={months} onDrill={drill}/>
-              <DelinquencySection data={data} trend={trend} months={months} onDrill={drill}/>
+              <DelinquencySection data={data} trend={trend} months={months} rows={rows} portfolioId={portfolioId} onDrill={drill}/>
 
               {/* Priority row 2 */}
               <UnitTurnsSection data={data} trend={trend} months={months} rows={rows} portfolioId={portfolioId} onDrill={drill}/>

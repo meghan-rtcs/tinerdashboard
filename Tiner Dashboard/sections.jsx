@@ -226,7 +226,7 @@ function RenewalsSection({ data, trend, months, onDrill }) {
 }
 
 // ================ Delinquency (PRIORITY) — baby balances, aging, resolution ================
-function DelinquencySection({ data, trend, months, onDrill }) {
+function DelinquencySection({ data, trend, months, rows, portfolioId, onDrill }) {
   const d = data.delinquency;
   const total = d.d0_30 + d.d30_60 + d.d60_90 + d.d90;
   const pct0  = (d.d0_30 / total) * 100;
@@ -234,15 +234,25 @@ function DelinquencySection({ data, trend, months, onDrill }) {
   const pct60 = (d.d60_90 / total) * 100;
   const pct90 = (d.d90 / total) * 100;
 
-  // baby balances histogram: distribute counts across $ ranges
-  const histo = [
-    { lbl: '<$50',   count: Math.round(d.baby_count * 0.30), tone: 'baby' },
-    { lbl: '$50-$100', count: Math.round(d.baby_count * 0.30), tone: 'baby' },
-    { lbl: '$100-$200', count: Math.round(d.baby_count * 0.40), tone: 'baby' },
-    { lbl: '$200-$500', count: Math.max(0, d.total_tenants - d.baby_count - d.large_count - Math.round((d.total_tenants - d.baby_count - d.large_count) * 0.35)), tone: 'mid' },
-    { lbl: '$500-$1k',  count: Math.round((d.total_tenants - d.baby_count - d.large_count) * 0.35), tone: 'mid' },
-    { lbl: '> $1k',     count: d.large_count, tone: 'large' },
+  // Balance distribution — REAL counts, not heuristics. We bucket the actual
+  // delinquent-tenant rows by their outstanding balance so what you see in the
+  // chart matches exactly what you see when you click into it.
+  const allTenants = (rows?.delinquentTenants || [])
+    .filter(t => Number(t.balance) > 0)
+    .filter(t => portfolioId === 'all' || t.portfolio === portfolioId);
+  const HISTO_BUCKETS = [
+    { lbl: '<$50',     min: 0,    max: 50,    tone: 'baby'  },
+    { lbl: '$50-$100', min: 50,   max: 100,   tone: 'baby'  },
+    { lbl: '$100-$200',min: 100,  max: 200,   tone: 'baby'  },
+    { lbl: '$200-$500',min: 200,  max: 500,   tone: 'mid'   },
+    { lbl: '$500-$1k', min: 500,  max: 1000,  tone: 'mid'   },
+    { lbl: '> $1k',    min: 1000, max: Infinity, tone: 'large' },
   ];
+  const histo = HISTO_BUCKETS.map(b => ({
+    ...b,
+    count: allTenants.filter(t => t.balance >= b.min && t.balance < b.max).length,
+    filter: `balance_${b.min}_${b.max === Infinity ? 'inf' : b.max}`,
+  }));
   const histMax = Math.max(...histo.map(x => x.count), 1);
 
   return (
@@ -299,7 +309,7 @@ function DelinquencySection({ data, trend, months, onDrill }) {
         {histo.map((h, i) => {
           const heightPct = (h.count / histMax) * 100;
           return (
-            <div key={i} className={`histo-col ${h.tone === 'baby' ? 'baby' : ''}`} onClick={() => onDrill('delinquency', h.tone === 'baby' ? 'baby_balances' : (h.tone === 'large' ? 'large_balances' : null))}>
+            <div key={i} className={`histo-col ${h.tone === 'baby' ? 'baby' : ''}`} onClick={() => onDrill('delinquency', h.filter)}>
               <div className="cnt">{h.count}</div>
               <div className="bar" style={{ height: `${heightPct}%`, background: h.tone === 'large' ? C.red : h.tone === 'baby' ? C.amber : '#cdd5da' }}/>
               <div className="lbl">{h.lbl}</div>
@@ -316,7 +326,6 @@ function DelinquencySection({ data, trend, months, onDrill }) {
       <MetricRow
         name="In Eviction"
         value={`${d.evictions_count} · ${fmt.money(d.eviction_amount, { cents: false })}`}
-        sub="AppFolio in_collections = Yes (no native eviction flag in v2)"
         onClick={() => onDrill('delinquency', 'evictions')}
       />
     </SectionCard>
@@ -519,7 +528,7 @@ function VacancySection({ data, trend, months, onDrill }) {
         <div className="donut-wrap">
           <Donut segments={segments} size={180} stroke={20}/>
           <div className="donut-center">
-            <div className="big">{occupancy.toFixed(1)}%</div>
+            <div className="big" style={{ color: C.blue }}>{occupancy.toFixed(1)}%</div>
             <div className="small">Occupied</div>
           </div>
         </div>
@@ -558,7 +567,7 @@ function VacancySection({ data, trend, months, onDrill }) {
         <MetricRow name="# Vacant Unrented READY" value={fmt.num(v.ready)} onClick={() => onDrill('vacancy', 'ready')}/>
         <MetricRow name="# Vacant READY 30+ Days" value={fmt.num(v.ready_30)} flagged={v.ready_30 > 0} onClick={() => onDrill('vacancy', 'ready_30')}/>
         <MetricRow name="Avg. Days Vacant" value={`${v.avg_days_vacant.toFixed(1)} days`} sub="across all vacant units" onClick={() => onDrill('vacancy', 'unrented')}/>
-        <MetricRow name="Units Posted to Website" glyph={Icon.tag()} value={`${v.posted_to_website} / ${v.unrented}`} onClick={() => onDrill('vacancy', 'posted')}/>
+        <MetricRow name="Units Posted to Website" glyph={Icon.tag()} value={fmt.num(v.posted_to_website)} onClick={() => onDrill('vacancy', 'posted')}/>
       </div>
     </SectionCard>
   );
@@ -595,7 +604,12 @@ function ComingSoonSection({ title, source }) {
 function PropertiesSection({ data, onDrill }) {
   const p = data.properties;
   const total = data.vacancy.total_units;
-  const ytdLabel = p.ytd_start && p.ytd_end ? `Year-to-date (${p.ytd_start} – ${p.ytd_end})` : 'Year-to-date';
+  const gainedMeta = p.gained_window
+    ? `Onboarded in the last 90 days (since ${p.gained_window.from})`
+    : 'Recently onboarded';
+  const lostMeta = p.lost_window
+    ? `Offboarding ${p.lost_window.from} → ${p.lost_window.to}`
+    : 'Recently or upcoming offboard';
   return (
     <SectionCard title="Properties" accent={C.neutral}>
       <div className="prop-row" style={{ cursor: 'pointer' }} onClick={() => onDrill && onDrill('properties_gained')}>
@@ -603,7 +617,7 @@ function PropertiesSection({ data, onDrill }) {
           <div className="icon-circle gain">{Icon.arrowUp()}</div>
           <div>
             <div className="lbl">Gained Properties</div>
-            <div className="meta">{ytdLabel}</div>
+            <div className="meta">{gainedMeta}</div>
           </div>
         </div>
         <div className="v" style={{ color: C.good }}>+{p.gained}</div>
@@ -613,7 +627,7 @@ function PropertiesSection({ data, onDrill }) {
           <div className="icon-circle loss">{Icon.arrowDown()}</div>
           <div>
             <div className="lbl">Lost Properties</div>
-            <div className="meta">{ytdLabel}</div>
+            <div className="meta">{lostMeta}</div>
           </div>
         </div>
         <div className="v" style={{ color: C.red }}>−{p.lost}</div>

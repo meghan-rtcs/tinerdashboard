@@ -531,26 +531,43 @@ function transformApplications(/* raw */) {
   return { total: 0, approved: 0, pending: 0, denied: 0, coming_soon: true };
 }
 
-// "Gained" = property whose management_start_date falls in the range.
-// "Lost"   = property whose management_end_date falls in the range.
-function transformProperties(raw, rangeStart, rangeEnd) {
-  const rows = raw?.results || [];
-  const inRange = (d) => d && d >= rangeStart && d <= rangeEnd;
-  const gained = rows.filter(p => inRange(p.management_start_date));
-  const lost   = rows.filter(p => inRange(p.management_end_date));
+// "Gained" = properties recently onboarded (management_start_date within
+//            the last 90 days).
+// "Lost"   = properties offboarding soon or recently offboarded
+//            (management_end_date between 30 days ago and 60 days ahead).
+// Both windows are independent of the toolbar range — these are operational
+// signals about churn, not period-bound reports.
+function propertyWindows() {
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const today = new Date();
+  const back  = (n) => { const d = new Date(today); d.setDate(d.getDate() - n); return iso(d); };
+  const fwd   = (n) => { const d = new Date(today); d.setDate(d.getDate() + n); return iso(d); };
   return {
-    gained: gained.length,
-    lost: lost.length,
-    ytd_start: rangeStart,
-    ytd_end:   rangeEnd,
+    gainedFrom: back(90), gainedTo: iso(today),
+    lostFrom:   back(30), lostTo:   fwd(60),
   };
 }
 
-function transformPropertyRows(raw, kind, rangeStart, rangeEnd) {
+function transformProperties(raw /* rangeStart, rangeEnd unused */) {
   const rows = raw?.results || [];
-  const inRange = (d) => d && d >= rangeStart && d <= rangeEnd;
+  const w = propertyWindows();
+  const inGained = (d) => d && d >= w.gainedFrom && d <= w.gainedTo;
+  const inLost   = (d) => d && d >= w.lostFrom   && d <= w.lostTo;
+  return {
+    gained: rows.filter(p => inGained(p.management_start_date)).length,
+    lost:   rows.filter(p => inLost(p.management_end_date)).length,
+    gained_window: { from: w.gainedFrom, to: w.gainedTo },
+    lost_window:   { from: w.lostFrom,   to: w.lostTo },
+  };
+}
+
+function transformPropertyRows(raw, kind /* rangeStart, rangeEnd unused */) {
+  const rows = raw?.results || [];
+  const w = propertyWindows();
+  const inGained = (d) => d && d >= w.gainedFrom && d <= w.gainedTo;
+  const inLost   = (d) => d && d >= w.lostFrom   && d <= w.lostTo;
   return rows
-    .filter(p => kind === 'gained' ? inRange(p.management_start_date) : inRange(p.management_end_date))
+    .filter(p => kind === 'gained' ? inGained(p.management_start_date) : inLost(p.management_end_date))
     .map((p, i) => ({
       id: p.property_id || i,
       property: p.property_name || '—',

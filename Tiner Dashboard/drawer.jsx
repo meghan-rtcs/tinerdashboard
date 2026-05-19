@@ -72,6 +72,17 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
     else if (filter === 'evictions') { drillRows = drillRows.filter(t => t.status === 'Eviction'); label = 'Evictions in Progress'; }
     else if (filter === 'baby_balances') { drillRows = drillRows.filter(t => t.balance < 200); label = 'Baby Balances (< $200)'; extraSub = `${drillRows.length} tenants under $200 — typically quick-to-resolve`; }
     else if (filter === 'large_balances') { drillRows = drillRows.filter(t => t.balance >= 1000); label = 'Large Balances (≥ $1k)'; }
+    else if (filter && filter.startsWith('balance_')) {
+      // Generic balance range filter: 'balance_0_50', 'balance_500_1000', 'balance_1000_inf'
+      const [, minStr, maxStr] = filter.split('_');
+      const min = Number(minStr);
+      const max = maxStr === 'inf' ? Infinity : Number(maxStr);
+      drillRows = drillRows.filter(t => t.balance >= min && t.balance < max);
+      const fmtRange = (min === 0) ? `< ${fmt.money(max, { cents: false })}`
+        : (max === Infinity) ? `> ${fmt.money(min, { cents: false })}`
+        : `${fmt.money(min, { cents: false })}–${fmt.money(max, { cents: false })}`;
+      label = `Balances ${fmtRange}`;
+    }
     if (filter && drillRows.length > 0) {
       const sum = drillRows.reduce((s, t) => s + (t[tableOpts.amountField] ?? t.balance), 0);
       extraSub = `${drillRows.length} tenants · ${fmt.money(sum, { cents: true })} ${tableOpts.amountLabel ? `in ${tableOpts.amountLabel.toLowerCase()}` : 'outstanding'}`;
@@ -85,16 +96,15 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
 
   if (kind === 'vacancy') {
     let drillRows = filterByPortfolio(rows.vacantUnits);
-    let label = 'Vacant Units';
-    let extraSub = `${data.vacancy.unrented} unrented · avg ${data.vacancy.avg_days_vacant.toFixed(1)} days vacant`;
-    if (filter === 'unrented') { drillRows = drillRows.filter(u => u.is_unrented); label = 'Total Vacant Unrented'; }
-    else if (filter === 'rented_vacant') { drillRows = drillRows.filter(u => u.is_rented_vacant); label = 'Total Vacant Rented'; }
-    else if (filter === 'unrented_60') { drillRows = drillRows.filter(u => u.is_unrented_60); label = '# Vacant Unrented 60+ Days'; }
-    else if (filter === 'ready') { drillRows = drillRows.filter(u => u.is_ready); label = '# Vacant Unrented READY'; }
-    else if (filter === 'ready_30') { drillRows = drillRows.filter(u => u.is_ready_30); label = '# Vacant READY 30+ Days'; }
-    else if (filter === 'posted') { drillRows = drillRows.filter(u => u.posted); label = 'Units Posted to Website'; }
+    let label = 'Total Vacant Units';
+    if (filter === 'unrented')          { drillRows = drillRows.filter(u => u.is_unrented);      label = 'Vacant Unrented Units'; }
+    else if (filter === 'rented_vacant'){ drillRows = drillRows.filter(u => u.is_rented_vacant); label = 'Vacant Rented Units'; }
+    else if (filter === 'unrented_60')  { drillRows = drillRows.filter(u => u.is_unrented_60);   label = 'Vacant Unrented 60+ Days'; }
+    else if (filter === 'ready')        { drillRows = drillRows.filter(u => u.is_ready);         label = 'Vacant Unrented READY'; }
+    else if (filter === 'ready_30')     { drillRows = drillRows.filter(u => u.is_ready_30);      label = 'Vacant READY 30+ Days'; }
+    else if (filter === 'posted')       { drillRows = drillRows.filter(u => u.posted);           label = 'Units Posted to Website'; }
     title = label;
-    sub = extraSub;
+    sub = `${drillRows.length} ${drillRows.length === 1 ? 'unit' : 'units'}`;
     body = drillRows.length === 0 ? emptyState('No units in this group.') : (
       <table className="dt-table">
         <thead>
@@ -229,9 +239,12 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
 
   if (kind === 'properties_gained' || kind === 'properties_lost') {
     const drillRows = filterByPortfolio(kind === 'properties_gained' ? rows.propertiesGained : rows.propertiesLost);
-    title = kind === 'properties_gained' ? 'Properties Gained (YTD)' : 'Properties Lost (YTD)';
-    sub = `${drillRows.length} properties · ${portfolioName(portfolioId)}`;
-    body = drillRows.length === 0 ? emptyState('None YTD.') : (
+    title = kind === 'properties_gained' ? 'Gained Properties' : 'Lost Properties';
+    const windowText = kind === 'properties_gained'
+      ? 'Onboarded in the last 90 days'
+      : 'Offboarded recently or in the next 60 days';
+    sub = `${drillRows.length} ${drillRows.length === 1 ? 'property' : 'properties'} · ${windowText}`;
+    body = drillRows.length === 0 ? emptyState(kind === 'properties_gained' ? 'No properties onboarded in the last 90 days.' : 'No properties offboarding in this window.') : (
       <table className="dt-table">
         <thead>
           <tr><th>Property</th><th>Address</th><th>Portfolio</th><th>{kind === 'properties_gained' ? 'Onboarded' : 'Offboarded'}</th></tr>
