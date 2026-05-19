@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "peCxIOnUUhw_xb1p6kfgO"
+uri = "file://Tiner Dashboard/FORMULAS.md"
+type = "text"
+title = "Tiner Dashboard — Formulas Reference"
