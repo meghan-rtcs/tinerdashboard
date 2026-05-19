@@ -117,7 +117,7 @@ The dashboard maps each section to an AppFolio Reports API endpoint. See
 | Dashboard section     | AppFolio endpoint        | Notes |
 |-----------------------|--------------------------|-------|
 | Portfolios dropdown   | `property_directory`     | Grouped by `property_group_name` |
-| Lease Renewals        | `lease_expirations`, `renewal_offers` | Susan's priority KPI |
+| Lease Renewals        | `lease_expirations`, `renewal_offers` | Priority KPI |
 | Delinquencies         | `delinquency`            | Aging buckets + balance ranges |
 | Unit Turns            | `work_orders`            | Filtered to `category = "Unit Turn"` |
 | Move-Ins              | `tenant_directory`       | Reads `move_in_started_at` / `move_in_completed_at` |

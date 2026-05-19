@@ -113,8 +113,6 @@ function LoadingOverlay() {
 /* ── Empty state ────────────────────────────────────────────────────── */
 
 function EmptyState({ loading, error }) {
-  const endpoints = Object.values(window.TINER_API.ENDPOINTS)
-    .filter((v, i, a) => a.indexOf(v) === i);
   return (
     <div style={{
       border: '1px dashed var(--border)',
@@ -132,23 +130,8 @@ function EmptyState({ loading, error }) {
       }}>
         {Icon.building({ width: 28, height: 28 })}
       </div>
-      <div style={{ fontSize: 18, fontWeight: 600, color: 'var(--text)', marginBottom: 6 }}>
-        {loading
-          ? 'Connecting to AppFolio…'
-          : error
-            ? 'No data loaded'
-            : 'Waiting on AppFolio'}
-      </div>
-      <div style={{ fontSize: 13, color: 'var(--text-muted)', maxWidth: 560, margin: '0 auto', lineHeight: 1.55 }}>
-        Point <code style={{ background: 'var(--surface-alt)', padding: '1px 5px', borderRadius: 3, fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5 }}>window.TINER_CONFIG.apiBase</code> at a proxy that forwards to the AppFolio Reports API. See <strong>README.md</strong> for a 30-line reference proxy and the full endpoint mapping.
-      </div>
-      <div style={{ marginTop: 24, fontSize: 11, color: 'var(--text-faint)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-        Endpoints the dashboard will call
-      </div>
-      <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'center', maxWidth: 640, marginInline: 'auto' }}>
-        {endpoints.map(name => (
-          <span key={name} className="src" style={{ fontSize: 11 }}>{name}</span>
-        ))}
+      <div style={{ fontSize: 18, fontWeight: 600, color: 'var(--text)' }}>
+        {loading ? 'Loading…' : error ? 'No data loaded' : 'No data available'}
       </div>
     </div>
   );

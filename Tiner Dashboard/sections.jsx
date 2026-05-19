@@ -172,7 +172,7 @@ function RenewalsSection({ data, trend, months, onDrill }) {
       </div>
 
       <div className="callout">
-        <strong>Susan's view:</strong> {trend.renewals.rate[11] > trend.renewals.rate[0]
+        <strong>Trend:</strong> {trend.renewals.rate[11] > trend.renewals.rate[0]
           ? `Renewal rate is up ${(trend.renewals.rate[11] - trend.renewals.rate[0]).toFixed(1)}pp YoY — strongest in 12 months.`
           : `Renewal rate down ${(trend.renewals.rate[0] - trend.renewals.rate[11]).toFixed(1)}pp YoY — review outreach cadence.`}
         {r.m2m_authorized > 0 && ` ${r.m2m_authorized} tenants on M2M Authorized are excluded from this count.`}
@@ -426,7 +426,7 @@ function MoveInsSection({ data, trend, months, rows, portfolioId, onDrill }) {
       </div>
 
       <div className="callout">
-        <strong>What Susan asked:</strong> we surface anything under 5 minutes as a likely click-through (someone marked every step done at once instead of doing the work). Three move-ins this period hit that pattern — worth flagging with the on-site teams.
+        <strong>Note:</strong> we surface anything under 5 minutes as a likely click-through (someone marked every step done at once instead of doing the work). Three move-ins this period hit that pattern — worth flagging with the on-site teams.
       </div>
     </SectionCard>
   );
