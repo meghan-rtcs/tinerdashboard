@@ -221,29 +221,39 @@ async function getCachedOrFetch(report, params) {
 // background) — by the time the user loads the page they hit warm cache.
 async function warmCacheOnBoot() {
   // Must match the param shapes the dashboard actually sends (cache key
-  // includes a hash of params). Default range is "last 15 days" — same as
-  // the frontend's default rangeKey 'last_15'.
+  // includes a SHA-256 hash of params). Any drift here means cold AppFolio
+  // calls behind the 2.3s throttle on the user's first page load.
+  // Source of truth: Tiner Dashboard/api.jsx :: loadDashboard()
   const iso = (d) => d.toISOString().slice(0, 10);
   const today = new Date();
   const back = (n) => { const d = new Date(today); d.setDate(d.getDate() - n); return d; };
+  // Toolbar default range = 'last_15'.
   const ranged = { from_date: iso(back(15)), to_date: iso(today) };
+  // Renewals + lease expirations use a wider window (13 months back → 6 months
+  // forward) so the renewal-cycle KPIs aren't empty. MUST match api.jsx.
+  const back13mo    = new Date(today.getFullYear(), today.getMonth() - 12, 1);
+  const fwd6moEnd   = new Date(today.getFullYear(), today.getMonth() + 6, 0);
+  const renewalRng  = { from_date: iso(back13mo), to_date: iso(fwd6moEnd) };
 
   const JOBS = [
-    // Param-less endpoints (directories)
+    // Param-less endpoints
     ['property_directory', {}],
     ['unit_directory',     {}],
-    // Endpoints the dashboard requests with the current date range
+    ['tenant_tickler',     {}],
+    ['unit_turn_detail',   {}],
+    // Toolbar-ranged endpoints
     ['delinquency',        ranged],
     ['unit_vacancy',       ranged],
-    ['lease_expirations',  ranged],
-    ['renewal_offers',     ranged],
-    ['work_orders',        ranged],
+    // Renewal-window endpoints (13mo back → 6mo forward)
+    ['lease_expirations',  renewalRng],
+    ['renewal_offers',     renewalRng],
   ];
 
   console.log('[warm] pre-fetching snapshot reports…');
   for (const [report, params] of JOBS) {
     try {
-      await getCachedOrFetch(report, params);
+      const r = await getCachedOrFetch(report, params);
+      console.log(`[warm] ${report}: ${r.source}`);
     } catch (err) {
       console.warn(`[warm] ${report} failed:`, err.message);
     }
