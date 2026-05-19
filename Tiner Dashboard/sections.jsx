@@ -26,6 +26,41 @@ const C = {
   ch5: '#e6b800',  // yellow
 };
 
+// ================ Trend placeholder ================
+// AppFolio can't backfill historical point-in-time data for delinquency,
+// vacancy, renewals, etc. — those trends only exist once our daily cron has
+// captured enough snapshots. Until we have ≥2 months of history, show this
+// instead of a misleading mostly-zero chart.
+function TrendPlaceholder({ historyMonths, height = 150, label = '12-month trend' }) {
+  const monthWord = historyMonths === 1 ? 'month' : 'months';
+  return (
+    <div
+      style={{
+        height,
+        border: '1px dashed var(--border)',
+        borderRadius: 8,
+        background: 'rgba(0,0,0,0.015)',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        textAlign: 'center',
+        padding: '14px 18px',
+        color: 'var(--text-muted)',
+      }}
+    >
+      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-ink)', marginBottom: 4 }}>
+        {label} — building up
+      </div>
+      <div style={{ fontSize: 11, lineHeight: 1.45, maxWidth: 360 }}>
+        AppFolio doesn't expose historical snapshots for this metric, so the trend
+        is built from our own daily captures. We have {historyMonths} {monthWord} of
+        history so far — the chart will fill in as snapshots accumulate (one per day at 2 AM PT).
+      </div>
+    </div>
+  );
+}
+
 // ================ Top stats strip ================
 function TopStrip({ data, trend, onDrill }) {
   const d = data.delinquency;
@@ -35,15 +70,20 @@ function TopStrip({ data, trend, onDrill }) {
 
   const delinqDelta = ((d.total_amount - d.prior_total_amount) / d.prior_total_amount) * 100;
   // If we don't have a real prior rate (no prior window fetched), fall back
-  // to last month's trend snapshot rather than faking a 0% change.
+  // to last month's trend snapshot rather than faking a 0% change. Only do
+  // this fallback once we actually have ≥2 months of trend history.
   const priorRate = (r.prior_renewal_rate != null)
     ? r.prior_renewal_rate
-    : (trend.renewals.rate && trend.renewals.rate.length >= 2
+    : (trend.history_months >= 2 && trend.renewals.rate && trend.renewals.rate.length >= 2
         ? trend.renewals.rate[trend.renewals.rate.length - 2]
         : null);
   const renewalDelta = (priorRate != null && priorRate > 0)
     ? r.renewal_rate - priorRate
     : null;
+  // Hide sparklines until we have real history — otherwise they're a
+  // mostly-flat line at zero with a single endpoint, which reads as
+  // "everything dropped off a cliff" instead of "we just don't know yet".
+  const hasTrend = trend.history_months >= 2;
   const occupancyRate = ((v.total_units - v.unrented) / v.total_units) * 100;
 
   const turnsFlagged = t.avg_days_completed_30d > 14;
@@ -57,7 +97,7 @@ function TopStrip({ data, trend, onDrill }) {
         deltaPct={renewalDelta}
         deltaInverted={false}
         accentColor={C.good}
-        sparkData={trend.renewals.rate}
+        sparkData={hasTrend ? trend.renewals.rate : null}
         sparkColor={C.good}
         onClick={() => onDrill('renewals')}
         icon={Icon.key({ style: { color: C.good } })}
@@ -69,7 +109,7 @@ function TopStrip({ data, trend, onDrill }) {
         deltaPct={delinqDelta}
         deltaInverted={true}
         accentColor={C.red}
-        sparkData={trend.delinquency.total}
+        sparkData={hasTrend ? trend.delinquency.total : null}
         sparkColor={C.red}
         alert={d.total_tenants >= 30}
         onClick={() => onDrill('delinquency')}
@@ -81,7 +121,7 @@ function TopStrip({ data, trend, onDrill }) {
         valueUnit="days"
         sub={`${t.completed_30d} completed · ${t.over_14_count} active > 14d`}
         accentColor={turnsFlagged ? C.red : C.warn}
-        sparkData={trend.turns.avg_days}
+        sparkData={hasTrend ? trend.turns.avg_days : null}
         sparkColor={turnsFlagged ? C.red : C.warn}
         alert={turnsFlagged}
         onClick={() => onDrill('turns')}
@@ -92,7 +132,7 @@ function TopStrip({ data, trend, onDrill }) {
         value={'—'}
         sub={`${data.moveins.completed_30d} completed (30d) · timing coming soon from Aptly`}
         accentColor={C.blue}
-        sparkData={trend.moveins.avg_minutes}
+        sparkData={hasTrend ? trend.moveins.avg_minutes : null}
         sparkColor={C.blue}
         alert={false}
         onClick={() => onDrill('moveins')}
@@ -123,35 +163,41 @@ function RenewalsSection({ data, trend, months, onDrill }) {
         <span className="lbl">Renewal rate · {r.renewed} renewed of {r.offered} offered</span>
       </div>
 
-      <div className="chart-legend" style={{ marginBottom: 8 }}>
-        <span className="lg"><span className="swatch" style={{ background: C.good }}/>Renewed</span>
-        <span className="lg"><span className="swatch" style={{ background: C.warn }}/>Notice given</span>
-        <span className="lg"><span className="swatch" style={{ background: C.red }}/>Outstanding</span>
-      </div>
-      <StackedAreaChart
-        labels={months}
-        height={150}
-        yFormat={(v) => Math.round(v)}
-        series={[
-          { name: 'Renewed', color: C.good, data: renewedSeries },
-          { name: 'Notice given', color: C.warn, data: noticeSeries },
-          { name: 'Outstanding', color: C.red, data: outstandingSeries },
-        ]}
-      />
+      {trend.history_months >= 2 ? (
+        <>
+          <div className="chart-legend" style={{ marginBottom: 8 }}>
+            <span className="lg"><span className="swatch" style={{ background: C.good }}/>Renewed</span>
+            <span className="lg"><span className="swatch" style={{ background: C.warn }}/>Notice given</span>
+            <span className="lg"><span className="swatch" style={{ background: C.red }}/>Outstanding</span>
+          </div>
+          <StackedAreaChart
+            labels={months}
+            height={150}
+            yFormat={(v) => Math.round(v)}
+            series={[
+              { name: 'Renewed', color: C.good, data: renewedSeries },
+              { name: 'Notice given', color: C.warn, data: noticeSeries },
+              { name: 'Outstanding', color: C.red, data: outstandingSeries },
+            ]}
+          />
 
-      <div className="chart-legend" style={{ margin: '12px 0 8px' }}>
-        <span className="lg"><span className="swatch" style={{ background: C.good }}/>Renewal rate (% of offered)</span>
-      </div>
-      <LineChart
-        labels={months}
-        height={110}
-        yFormat={(v) => v.toFixed(0) + '%'}
-        maxOverride={100}
-        minOverride={0}
-        series={[
-          { name: 'Renewal rate', color: C.good, data: rateSeries, area: true },
-        ]}
-      />
+          <div className="chart-legend" style={{ margin: '12px 0 8px' }}>
+            <span className="lg"><span className="swatch" style={{ background: C.good }}/>Renewal rate (% of offered)</span>
+          </div>
+          <LineChart
+            labels={months}
+            height={110}
+            yFormat={(v) => v.toFixed(0) + '%'}
+            maxOverride={100}
+            minOverride={0}
+            series={[
+              { name: 'Renewal rate', color: C.good, data: rateSeries, area: true },
+            ]}
+          />
+        </>
+      ) : (
+        <TrendPlaceholder historyMonths={trend.history_months} label="Renewals trend" />
+      )}
 
       <div className="minigrid-3" style={{ marginTop: 14 }}>
         <div className="minicard" onClick={() => onDrill('renewals_expiring')}>
@@ -213,24 +259,30 @@ function DelinquencySection({ data, trend, months, onDrill }) {
 
       {/* Trend: total $ stacked by bucket */}
       <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 4, fontWeight: 600 }}>12-month trend by aging bucket</div>
-      <StackedAreaChart
-        labels={months}
-        height={160}
-        yFormat={(v) => fmt.moneyCompact(v)}
-        series={[
-          { name: '0–30 days', color: '#cdd5da', data: trend.delinquency.d0_30 },
-          { name: '30–60 days', color: C.amber, data: trend.delinquency.d30_60 },
-          { name: '60–90 days', color: C.warn,  data: trend.delinquency.d60_90 },
-          { name: '90+ days',   color: C.red,   data: trend.delinquency.d90 },
-        ]}
-      />
+      {trend.history_months >= 2 ? (
+        <>
+          <StackedAreaChart
+            labels={months}
+            height={160}
+            yFormat={(v) => fmt.moneyCompact(v)}
+            series={[
+              { name: '0–30 days', color: '#cdd5da', data: trend.delinquency.d0_30 },
+              { name: '30–60 days', color: C.amber, data: trend.delinquency.d30_60 },
+              { name: '60–90 days', color: C.warn,  data: trend.delinquency.d60_90 },
+              { name: '90+ days',   color: C.red,   data: trend.delinquency.d90 },
+            ]}
+          />
 
-      <div className="aging-legend" style={{ marginTop: 10 }}>
-        <span><i className="swatch" style={{ background: '#cdd5da' }}/>0–30 days</span>
-        <span><i className="swatch" style={{ background: C.amber }}/>30–60 days</span>
-        <span><i className="swatch" style={{ background: C.warn }}/>60–90 days</span>
-        <span><i className="swatch" style={{ background: C.red }}/>90+ days</span>
-      </div>
+          <div className="aging-legend" style={{ marginTop: 10 }}>
+            <span><i className="swatch" style={{ background: '#cdd5da' }}/>0–30 days</span>
+            <span><i className="swatch" style={{ background: C.amber }}/>30–60 days</span>
+            <span><i className="swatch" style={{ background: C.warn }}/>60–90 days</span>
+            <span><i className="swatch" style={{ background: C.red }}/>90+ days</span>
+          </div>
+        </>
+      ) : (
+        <TrendPlaceholder historyMonths={trend.history_months} height={160} label="Delinquency trend" />
+      )}
 
       {/* Aging buckets as drillable rows */}
       <div style={{ marginTop: 4 }}>
@@ -292,16 +344,20 @@ function UnitTurnsSection({ data, trend, months, rows, portfolioId, onDrill }) {
 
       {/* Trend with threshold */}
       <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 4, fontWeight: 600 }}>12-month avg days · 14-day target</div>
-      <LineChartWithThreshold
-        labels={months}
-        height={170}
-        threshold={14}
-        thresholdLabel="14d target"
-        yFormat={(v) => v.toFixed(0) + 'd'}
-        series={[
-          { name: 'Avg days', color: C.blue, data: trend.turns.avg_days, area: true },
-        ]}
-      />
+      {trend.history_months >= 2 ? (
+        <LineChartWithThreshold
+          labels={months}
+          height={170}
+          threshold={14}
+          thresholdLabel="14d target"
+          yFormat={(v) => v.toFixed(0) + 'd'}
+          series={[
+            { name: 'Avg days', color: C.blue, data: trend.turns.avg_days, area: true },
+          ]}
+        />
+      ) : (
+        <TrendPlaceholder historyMonths={trend.history_months} height={170} label="Unit turns trend" />
+      )}
 
       <SubheadRow name="Active turns — flagged if > 14 days"/>
       <div style={{ marginTop: 6, maxHeight: 220, overflowY: 'auto' }}>
@@ -481,14 +537,18 @@ function VacancySection({ data, trend, months, onDrill }) {
       </div>
 
       <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 4, fontWeight: 600 }}>Occupancy trend — 12 months</div>
-      <LineChart
-        labels={months}
-        height={120}
-        yFormat={(v) => v.toFixed(1) + '%'}
-        series={[
-          { name: 'Occupancy %', color: C.good, data: trend.vacancy.occupancy, area: true },
-        ]}
-      />
+      {trend.history_months >= 2 ? (
+        <LineChart
+          labels={months}
+          height={120}
+          yFormat={(v) => v.toFixed(1) + '%'}
+          series={[
+            { name: 'Occupancy %', color: C.good, data: trend.vacancy.occupancy, area: true },
+          ]}
+        />
+      ) : (
+        <TrendPlaceholder historyMonths={trend.history_months} height={120} label="Occupancy trend" />
+      )}
 
       <div className="metric-list" style={{ marginTop: 6 }}>
         <MetricRow name="Total Vacant Units" glyph={Icon.building()} value={fmt.num(v.vacant_units)} onClick={() => onDrill('vacancy')}/>

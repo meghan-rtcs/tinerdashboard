@@ -621,6 +621,16 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
   const mTurnD   = pickMonthly(history.unit_turn_detail || [], N);
   const mWO      = pickMonthly(history.work_orders   || [], N);
 
+  // How many distinct months across all reports have any real snapshot data?
+  // AppFolio doesn't expose historical point-in-time data for delinquency,
+  // vacancy, renewals, etc — those trends can only be built from our own
+  // daily snapshots. So we report the count and the UI hides trend charts
+  // until we've accumulated at least 2 months of history.
+  const allBuckets = [mDelinq, mVac, mOffers, mTickler, mTurnD, mWO];
+  const monthsWithData = new Set();
+  allBuckets.forEach(buckets => buckets.forEach((b, idx) => { if (b) monthsWithData.add(idx); }));
+  const historyMonths = monthsWithData.size;
+
   const filt = (snap) => snap ? (snap.results || []).filter(matches) : null;
 
   const renSeries = mOffers.map((snap, idx) => {
@@ -700,6 +710,7 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
       }),
       unrented:  mVac.map(s => (filt(s) || []).filter(u => /Unrented/i.test(u.unit_status || '')).length),
     },
+    history_months: historyMonths,
   };
 }
 

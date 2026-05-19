@@ -235,18 +235,22 @@ async function warmCacheOnBoot() {
   const fwd6moEnd   = new Date(today.getFullYear(), today.getMonth() + 6, 0);
   const renewalRng  = { from_date: iso(back13mo), to_date: iso(fwd6moEnd) };
 
+  // Browser always sends paginate_results=false (see api.jsx :: fetchReport),
+  // and the cache key hashes the full param object. Must include it here or
+  // every "warm" entry sits unreachable in cache while the user pays cold.
+  const PAGINATE = { paginate_results: 'false' };
   const JOBS = [
     // Param-less endpoints
-    ['property_directory', {}],
-    ['unit_directory',     {}],
-    ['tenant_tickler',     {}],
-    ['unit_turn_detail',   {}],
+    ['property_directory', { ...PAGINATE }],
+    ['unit_directory',     { ...PAGINATE }],
+    ['tenant_tickler',     { ...PAGINATE }],
+    ['unit_turn_detail',   { ...PAGINATE }],
     // Toolbar-ranged endpoints
-    ['delinquency',        ranged],
-    ['unit_vacancy',       ranged],
+    ['delinquency',        { ...PAGINATE, ...ranged }],
+    ['unit_vacancy',       { ...PAGINATE, ...ranged }],
     // Renewal-window endpoints (13mo back → 6mo forward)
-    ['lease_expirations',  renewalRng],
-    ['renewal_offers',     renewalRng],
+    ['lease_expirations',  { ...PAGINATE, ...renewalRng }],
+    ['renewal_offers',     { ...PAGINATE, ...renewalRng }],
   ];
 
   console.log('[warm] pre-fetching snapshot reports…');
