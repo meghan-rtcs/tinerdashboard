@@ -4,22 +4,26 @@ const { useState: uS, useEffect: uE, useMemo: uM } = React;
 
 // ================ Color palette ================
 const C = {
-  red: '#9c1d22',
-  redDark: '#7a1518',
+  red: '#c0292e',
+  redDark: '#9c1d22',
   redSoft: '#fbeaea',
   black: '#14110f',
   charcoal: '#2a2622',
   good: '#2f7d54',
-  warn: '#b87320',
+  green: '#2f7d54',
+  blue: '#1f6fb8',
+  warn: '#e08a1f',
+  orange: '#e08a1f',
+  yellow: '#e6b800',
   amber: '#d9a06b',
   neutral: '#6b6660',
   ink: '#3a342e',
-  // chart palette
-  ch1: '#9c1d22',  // tiner red
-  ch2: '#2a2622',  // black
-  ch3: '#b87320',  // amber
+  // chart palette — primary colors, no black
+  ch1: '#c0292e',  // red
+  ch2: '#1f6fb8',  // blue
+  ch3: '#e08a1f',  // orange
   ch4: '#2f7d54',  // green
-  ch5: '#6b6660',  // gray
+  ch5: '#e6b800',  // yellow
 };
 
 // ================ Top stats strip ================
@@ -78,12 +82,12 @@ function TopStrip({ data, trend, onDrill }) {
         label="Move-Ins — Avg Time"
         value={data.moveins?.coming_soon ? '—' : fmt.duration(data.moveins.avg_minutes)}
         sub={data.moveins?.coming_soon ? 'Coming soon · Aptly API' : `${data.moveins.completed_30d} completed · ${data.moveins.rushed_count} suspected click-through`}
-        accentColor={C.charcoal}
+        accentColor={C.blue}
         sparkData={trend.moveins.avg_minutes}
-        sparkColor={C.charcoal}
+        sparkColor={C.blue}
         alert={!data.moveins?.coming_soon && data.moveins.rushed_count >= 2}
         onClick={() => onDrill('moveins')}
-        icon={Icon.clock({ style: { color: C.charcoal } })}
+        icon={Icon.clock({ style: { color: C.blue } })}
       />
     </div>
   );
@@ -322,7 +326,7 @@ function UnitTurnsSection({ data, trend, months, rows, portfolioId, onDrill }) {
         thresholdLabel="14d target"
         yFormat={(v) => v.toFixed(0) + 'd'}
         series={[
-          { name: 'Avg days', color: C.charcoal, data: trend.turns.avg_days, area: true },
+          { name: 'Avg days', color: C.blue, data: trend.turns.avg_days, area: true },
         ]}
       />
 
@@ -363,7 +367,7 @@ function MoveInsSection({ data, trend, months, rows, portfolioId, onDrill }) {
   return (
     <SectionCard
       title="Move-Ins"
-      accent={C.charcoal}
+      accent={C.blue}
       priority
       onExpand={() => onDrill('moveins')}
     >
@@ -439,7 +443,7 @@ function VacancySection({ data, trend, months, onDrill }) {
   const occupancy = (occupied / v.total_units) * 100;
 
   const segments = [
-    { value: occupied, color: C.charcoal, label: 'Occupied' },
+    { value: occupied, color: C.blue, label: 'Occupied' },
     { value: v.ready, color: C.good, label: 'Ready' },
     { value: v.ready_30, color: C.warn, label: 'Ready 30+' },
     { value: v.unrented_60, color: C.red, label: 'Unrented 60+' },
@@ -447,7 +451,7 @@ function VacancySection({ data, trend, months, onDrill }) {
   ];
 
   return (
-    <SectionCard title="Vacancy" accent={C.charcoal} onExpand={() => onDrill('vacancy')}>
+    <SectionCard title="Vacancy" accent={C.blue} onExpand={() => onDrill('vacancy')}>
       <div className="vacancy-stats">
         <div className="donut-wrap">
           <Donut segments={segments} size={180} stroke={20}/>
