@@ -483,38 +483,62 @@ function transformPropertyRows(raw, kind, rangeStart, rangeEnd) {
  * `as_of_date` set to each month's last day. The proxy can cache these
  * results — they don't change.
  */
-// Fetch raw monthly snapshots — NO portfolio filter so the cache is shared
-// across all portfolios. The client filters by portfolio after the fact.
-async function loadTrendsRaw(months) {
-  const monthEnds = [];
-  const now = new Date();
-  for (let i = months - 1; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
-    monthEnds.push(d.toISOString().slice(0, 10));
-  }
-  return Promise.all(monthEnds.map(async (asOf) => {
-    const [delinq, vac, leases, offers, wo] = await Promise.all([
-      fetchReport(ENDPOINTS.delinquency,       { as_of_date: asOf }).catch(() => null),
-      fetchReport(ENDPOINTS.unit_vacancy,      { as_of_date: asOf }).catch(() => null),
-      fetchReport(ENDPOINTS.lease_expirations, { as_of_date: asOf }).catch(() => null),
-      fetchReport(ENDPOINTS.renewal_offers,    { as_of_date: asOf }).catch(() => null),
-      fetchReport(ENDPOINTS.work_orders,       { as_of_date: asOf }).catch(() => null),
-    ]);
-    return { asOf, delinq, vac, leases, offers, wo };
+// Trend history comes from OUR daily_snapshots (server-side), not from
+// AppFolio's historical reports — AppFolio ignores `as_of_to` for delinquency,
+// vacancy, and lease_expirations, so requesting historical dates would just
+// return today's data N times. The cron writes one row per day; over time the
+// trend chart fills in with real history.
+async function loadHistorySnapshots() {
+  const reports = ['delinquency', 'unit_vacancy', 'renewal_offers', 'work_orders'];
+  const base = (window.TINER_CONFIG.apiBase || '/api/appfolio').replace(/\/api\/appfolio$/, '');
+  const out = {};
+  await Promise.all(reports.map(async (r) => {
+    try {
+      const res = await fetch(`${base}/api/history/${r}?days=400`);
+      if (!res.ok) { out[r] = []; return; }
+      const j = await res.json();
+      out[r] = j.snapshots || [];
+    } catch { out[r] = []; }
   }));
+  return out;  // { delinquency: [{date, results}], unit_vacancy: [...], ... }
 }
 
-// Aggregate raw monthly snapshots into the {renewals, delinquency, …} shape
-// the charts expect. Filters each month's results by the given portfolio.
-function computeTrendForPortfolio(monthly, propertyPortfolioIdx, portfolioId) {
-  if (!monthly?.length) return window.TINER_DATA.makeEmptyTrend(0);
+// For each rolling month (oldest first → current), pick the LATEST snapshot
+// whose date falls in that calendar month. Months with no snapshot get null.
+// Bucketing uses YYYY-MM string keys to avoid timezone parsing issues — the
+// snapshot_date is a calendar date, not an instant.
+function pickMonthly(snapshots, monthCount) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const now = new Date();
+  const monthKey = (s) => (s.date || '').slice(0, 7);  // 'YYYY-MM'
+  const buckets = [];
+  for (let i = monthCount - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+    const inMonth = snapshots.filter(s => monthKey(s) === key);
+    buckets.push(inMonth.length ? inMonth[inMonth.length - 1] : null);
+  }
+  return buckets;
+}
+
+// Compute trend series for a portfolio from real daily snapshots.
+function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
+  const N = window.TINER_CONFIG.trendMonths;
+  if (!history) return window.TINER_DATA.makeEmptyTrend(N);
   const cfg = window.TINER_CONFIG;
   const matches = (r) => portfolioId === 'all'
     || (propertyPortfolioIdx.get(r.property_id) || 'ungrouped') === portfolioId;
-  const f = (m, k) => (m[k]?.results || []).filter(matches);
 
-  const renSeries = monthly.map(m => {
-    const offers = f(m, 'offers');
+  const mDelinq = pickMonthly(history.delinquency   || [], N);
+  const mVac    = pickMonthly(history.unit_vacancy  || [], N);
+  const mOffers = pickMonthly(history.renewal_offers || [], N);
+  const mWO     = pickMonthly(history.work_orders   || [], N);
+
+  const filt = (snap) => snap ? (snap.results || []).filter(matches) : null;
+
+  const renSeries = mOffers.map(snap => {
+    const offers = filt(snap);
+    if (!offers) return { expiring: 0, renewed: 0, notice: 0, outstanding: 0, rate: 0 };
     const renewed = offers.filter(o => /^renewed$/i.test(o.status || '')).length;
     const m2m     = offers.filter(o => /month\s*to\s*month/i.test(o.status || '')).length;
     const dnr     = offers.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
@@ -527,7 +551,11 @@ function computeTrendForPortfolio(monthly, propertyPortfolioIdx, portfolioId) {
     };
   });
 
-  const turnDone = (m) => f(m, 'wo').filter(w => isUnitTurn(w) && isCompleted(w) && !isCanceled(w));
+  const turnDone = (snap) => {
+    const wo = filt(snap);
+    if (!wo) return null;
+    return wo.filter(w => isUnitTurn(w) && isCompleted(w) && !isCanceled(w));
+  };
 
   return {
     renewals: {
@@ -538,37 +566,37 @@ function computeTrendForPortfolio(monthly, propertyPortfolioIdx, portfolioId) {
       rate:        renSeries.map(r => r.rate),
     },
     delinquency: {
-      total:  monthly.map(m => f(m, 'delinq').reduce((s, r) => s + Number(r.delinquent_rent || 0), 0)),
-      d0_30:  monthly.map(m => f(m, 'delinq').reduce((s, r) => s + Number(r['00_to30'] || 0), 0)),
-      d30_60: monthly.map(m => f(m, 'delinq').reduce((s, r) => s + Number(r['30_to60'] || 0), 0)),
-      d60_90: monthly.map(m => f(m, 'delinq').reduce((s, r) => s + Number(r['60_to90'] || 0), 0)),
-      d90:    monthly.map(m => f(m, 'delinq').reduce((s, r) => s + Number(r['90_plus'] || 0), 0)),
-      baby:   monthly.map(m => f(m, 'delinq').filter(r =>
+      total:  mDelinq.map(s => (filt(s) || []).reduce((a, r) => a + Number(r.delinquent_rent || 0), 0)),
+      d0_30:  mDelinq.map(s => (filt(s) || []).reduce((a, r) => a + Number(r['00_to30'] || 0), 0)),
+      d30_60: mDelinq.map(s => (filt(s) || []).reduce((a, r) => a + Number(r['30_to60'] || 0), 0)),
+      d60_90: mDelinq.map(s => (filt(s) || []).reduce((a, r) => a + Number(r['60_to90'] || 0), 0)),
+      d90:    mDelinq.map(s => (filt(s) || []).reduce((a, r) => a + Number(r['90_plus'] || 0), 0)),
+      baby:   mDelinq.map(s => (filt(s) || []).filter(r =>
         Number(r.delinquent_rent) > 0 &&
         Number(r.delinquent_rent) < cfg.thresholds.delinquencyBabyBalance
       ).length),
-      resolved_mtd: monthly.map(() => 0),
+      resolved_mtd: mDelinq.map(() => 0),
     },
     turns: {
-      avg_days: monthly.map(m => {
-        const c = turnDone(m);
-        if (!c.length) return 0;
-        return c.reduce((s, w) => s + DAYS_BETWEEN(w.created_at, w.completed_on || w.work_completed_on), 0) / c.length;
+      avg_days: mWO.map(s => {
+        const c = turnDone(s);
+        if (!c || !c.length) return 0;
+        return c.reduce((a, w) => a + DAYS_BETWEEN(w.created_at, w.completed_on || w.work_completed_on), 0) / c.length;
       }),
-      completed: monthly.map(m => turnDone(m).length),
-      over_14:   monthly.map(m => turnDone(m).filter(w =>
+      completed: mWO.map(s => (turnDone(s) || []).length),
+      over_14:   mWO.map(s => (turnDone(s) || []).filter(w =>
         DAYS_BETWEEN(w.created_at, w.completed_on || w.work_completed_on) > cfg.thresholds.unitTurnDaysTarget
       ).length),
     },
-    moveins: { avg_minutes: monthly.map(() => 0), completed: monthly.map(() => 0), rushed: monthly.map(() => 0) },
+    moveins: { avg_minutes: Array(N).fill(0), completed: Array(N).fill(0), rushed: Array(N).fill(0) },
     vacancy: {
-      occupancy: monthly.map(m => {
-        const rows = f(m, 'vac');
-        if (!rows.length) return 0;
+      occupancy: mVac.map(s => {
+        const rows = filt(s);
+        if (!rows || !rows.length) return 0;
         const rented = rows.filter(u => /Rented/i.test(u.unit_status || '')).length;
         return rows.length ? (rented / rows.length) * 100 : 0;
       }),
-      unrented:  monthly.map(m => f(m, 'vac').filter(u => /Unrented/i.test(u.unit_status || '')).length),
+      unrented:  mVac.map(s => (filt(s) || []).filter(u => /Unrented/i.test(u.unit_status || '')).length),
     },
   };
 }
@@ -611,10 +639,11 @@ async function loadDashboard(rangeKey) {
   };
 }
 
-// Phase 2: trends. No portfolio param — cached once, filtered client-side.
+// Phase 2: trends. Pulled from our daily_snapshots table — see comment above
+// loadHistorySnapshots for why we don't fetch historical AppFolio reports.
 async function loadDashboardTrends() {
   try {
-    return await loadTrendsRaw(window.TINER_CONFIG.trendMonths);
+    return await loadHistorySnapshots();
   } catch (e) {
     console.warn('Trend data unavailable:', e);
     return null;

@@ -135,14 +135,11 @@ async function writeCache(report, hash, params, fresh) {
      SET data = EXCLUDED.data, status = EXCLUDED.status, fetched_at = EXCLUDED.fetched_at, params = EXCLUDED.params`,
     [report, hash, params, fresh.data, fresh.status]
   );
-  if (params.as_of_date && fresh.status === 200) {
-    await pool.query(
-      `INSERT INTO daily_snapshots (snapshot_date, report, params_hash, params, data)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (snapshot_date, report, params_hash) DO NOTHING`,
-      [params.as_of_date, report, hash, params, fresh.data]
-    );
-  }
+  // Note: daily_snapshots is written ONLY by the cron (runDailySnapshot).
+  // We used to opportunistically write here when as_of_date was set, but
+  // AppFolio's `as_of_to` parameter is ignored by several reports (delinquency,
+  // vacancy, lease_expirations) — they always return current data. Writing
+  // those into daily_snapshots under a historical date produced bogus history.
 }
 
 // Fire-and-forget background refresh; updates cache when done.
@@ -270,6 +267,37 @@ app.get('/api/appfolio/:report', async (req, res) => {
   }
 });
 
+// Trend history — returned from our own daily_snapshots, since AppFolio's
+// reports don't honor historical `as_of_to`. The cron populates this table
+// once per day; over time the trend chart builds out a true history.
+const HISTORY_ALLOWED_REPORTS = new Set([
+  'delinquency', 'unit_vacancy', 'renewal_offers', 'work_orders', 'lease_expirations',
+]);
+app.get('/api/history/:report', async (req, res) => {
+  const { report } = req.params;
+  if (!HISTORY_ALLOWED_REPORTS.has(report)) {
+    return res.status(404).json({ error: 'report not available via history' });
+  }
+  const days = Math.min(400, Math.max(1, parseInt(req.query.days || '365', 10)));
+  try {
+    const r = await pool.query(
+      `SELECT snapshot_date, data FROM daily_snapshots
+       WHERE report = $1 AND snapshot_date >= CURRENT_DATE - ($2 || ' days')::interval
+       ORDER BY snapshot_date ASC`,
+      [report, days]
+    );
+    res.json({
+      snapshots: r.rows.map(row => ({
+        date: row.snapshot_date.toISOString().slice(0, 10),
+        results: (row.data && row.data.results) || [],
+      })),
+    });
+  } catch (err) {
+    console.error('[/api/history] failed:', err);
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
 app.get('/api/snapshots/status', async (_req, res) => {
   try {
     const runs = await pool.query(
@@ -382,4 +410,24 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`Daily snapshot scheduled for 02:00 America/Los_Angeles`);
   // Kick off cache warm-up in the background; don't block boot.
   setTimeout(() => warmCacheOnBoot().catch(err => console.warn('[warm] failed:', err)), 1000);
+  // Also ensure we have a snapshot for today so trend charts have at least
+  // one real data point. Skipped if today is already captured.
+  setTimeout(() => ensureTodaySnapshot().catch(err => console.warn('[snapshot] today failed:', err)), 90 * 1000);
 });
+
+async function ensureTodaySnapshot() {
+  const today = todayInLA();  // match the cron's timezone
+  // We consider "today" captured only if EVERY report we snapshot has a row.
+  // A partial earlier run (e.g. rate-limited) shouldn't block a re-run.
+  const REPORTS_TO_SNAPSHOT_COUNT = 9;  // keep in sync with runDailySnapshot
+  const existing = await pool.query(
+    `SELECT COUNT(DISTINCT report)::int AS n FROM daily_snapshots WHERE snapshot_date = $1`,
+    [today]
+  );
+  if (existing.rows[0].n >= REPORTS_TO_SNAPSHOT_COUNT) {
+    console.log('[snapshot] today fully captured');
+    return;
+  }
+  console.log(`[snapshot] today incomplete (${existing.rows[0].n}/${REPORTS_TO_SNAPSHOT_COUNT}) — running snapshot now`);
+  await runDailySnapshot();
+}
