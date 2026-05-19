@@ -299,9 +299,18 @@ app.get('/api/history/:report', async (req, res) => {
   }
   const days = Math.min(400, Math.max(1, parseInt(req.query.days || '365', 10)));
   try {
+    // IMPORTANT: only return the "all properties" variant of each snapshot.
+    // The snapshot writer historically stored both an unfiltered call AND a
+    // `property_group_id=23` variant. The frontend does its own portfolio
+    // filtering, so the group-filtered rows would just create phantom monthly
+    // diversity in the trend (October's picked snapshot could be the group-23
+    // variant while May's is the all-properties variant — same data, different
+    // fingerprints, fake trend).
     const r = await pool.query(
       `SELECT snapshot_date, data FROM daily_snapshots
-       WHERE report = $1 AND snapshot_date >= CURRENT_DATE - ($2 || ' days')::interval
+       WHERE report = $1
+         AND snapshot_date >= CURRENT_DATE - ($2 || ' days')::interval
+         AND NOT (params ? 'property_group_id')
        ORDER BY snapshot_date ASC`,
       [report, days]
     );

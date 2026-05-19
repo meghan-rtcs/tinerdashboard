@@ -602,7 +602,45 @@ async function loadHistorySnapshots() {
       out[r] = j.snapshots || [];
     } catch { out[r] = []; }
   }));
+
+  // Renewals deserve real history. AppFolio's renewal_offers report DOES
+  // honor from_date/to_date (unlike as_of_date), so we make one call per
+  // rolling month with a monthly window. Each call returns the offers whose
+  // renewal_sent_date falls in that month, with their CURRENT outcome —
+  // which is exactly the "how did each cohort end up?" view we want.
+  // The proxy caches by params_hash so refetches are free.
+  try {
+    out.renewal_offers = await fetchRenewalsMonthly(window.TINER_CONFIG.trendMonths);
+  } catch (e) {
+    console.warn('renewal_offers monthly fetch failed:', e);
+  }
+
   return out;  // { delinquency: [{date, results}], unit_vacancy: [...], ... }
+}
+
+// Pull renewal_offers once per rolling month using from_date/to_date windows.
+// Returns the same shape as loadHistorySnapshots entries: [{date, results}].
+async function fetchRenewalsMonthly(monthCount) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const now = new Date();
+  const windows = [];
+  for (let i = monthCount - 1; i >= 0; i--) {
+    const first = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const last  = new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
+    windows.push({ from: iso(first), to: iso(last) });
+  }
+  const results = await Promise.all(windows.map(async (w) => {
+    try {
+      const raw = await fetchReport(ENDPOINTS.renewal_offers,
+        { from_date: w.from, to_date: w.to });
+      return { date: w.to, results: raw?.results || [] };
+    } catch (e) {
+      console.warn(`renewal_offers ${w.from}..${w.to} failed:`, e);
+      return { date: w.to, results: [] };
+    }
+  }));
+  return results;
 }
 
 // For each rolling month (oldest first → current), pick the LATEST snapshot
