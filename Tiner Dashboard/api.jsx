@@ -609,6 +609,16 @@ async function loadHistorySnapshots() {
 // whose date falls in that calendar month. Months with no snapshot get null.
 // Bucketing uses YYYY-MM string keys to avoid timezone parsing issues — the
 // snapshot_date is a calendar date, not an instant.
+//
+// Content dedupe (important!): AppFolio ignores `as_of_date` on most of the
+// reports we snapshot (delinquency, unit_vacancy, lease_expirations,
+// renewal_offers, tenant_tickler, unit_turn_detail). Any "historical"
+// snapshot taken with a back-dated as_of_date will contain today's data
+// verbatim, so the trend series ends up showing the same value in every
+// month. To avoid that lie, we fingerprint each bucket and keep only the
+// MOST RECENT occurrence of any given fingerprint — earlier duplicates are
+// nulled out. The downstream gate (`history_months >= 2`) then correctly
+// hides the trend chart until we accumulate truly distinct snapshots.
 function pickMonthly(snapshots, monthCount) {
   const pad = (n) => String(n).padStart(2, '0');
   const now = new Date();
@@ -619,6 +629,24 @@ function pickMonthly(snapshots, monthCount) {
     const key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
     const inMonth = snapshots.filter(s => monthKey(s) === key);
     buckets.push(inMonth.length ? inMonth[inMonth.length - 1] : null);
+  }
+
+  // Walk newest → oldest and null out any older bucket whose content matches
+  // one we've already seen. Fingerprint = total row count + a stable digest
+  // of the first/last/middle row keys. Cheap, deterministic, good enough to
+  // catch AppFolio's "ignored as_of_date" duplicates.
+  const fp = (snap) => {
+    if (!snap || !snap.results) return null;
+    const rs = snap.results;
+    const sample = (r) => r ? Object.keys(r).slice(0, 6).map(k => `${k}=${r[k]}`).join('|') : '';
+    return `${rs.length}::${sample(rs[0])}::${sample(rs[Math.floor(rs.length / 2)])}::${sample(rs[rs.length - 1])}`;
+  };
+  const seen = new Set();
+  for (let i = buckets.length - 1; i >= 0; i--) {
+    const f = fp(buckets[i]);
+    if (!f) continue;
+    if (seen.has(f)) buckets[i] = null;
+    else seen.add(f);
   }
   return buckets;
 }
