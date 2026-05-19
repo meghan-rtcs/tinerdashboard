@@ -20,7 +20,7 @@ function TinerLogo() {
 
 /* ── Async data hook ────────────────────────────────────────────────── */
 
-function useDashboardData(portfolioId, rangeKey) {
+function useDashboardData(rangeKey) {
   const [state, setState] = useStateA({
     loading: true,
     error: null,
@@ -33,22 +33,22 @@ function useDashboardData(portfolioId, rangeKey) {
     const req = ++reqRef.current;
     setState(s => ({ ...s, loading: true, error: null }));
     try {
-      // Phase 1: snapshot + drill-down rows (~30s). Show the page as soon as
-      // this lands so the user isn't staring at "Connecting…" for 2+ minutes.
-      const envelope = await window.TINER_API.loadDashboard(portfolioId, rangeKey);
+      // Phase 1: raw snapshot data (no portfolio filter — filtering happens
+      // client-side via computeViewForPortfolio).
+      const envelope = await window.TINER_API.loadDashboard(rangeKey);
       if (req !== reqRef.current) return;
       setState({ loading: false, error: null, envelope, lastSyncedAt: new Date() });
 
-      // Phase 2: 12-month trends (~2 min). Merge into the envelope when done.
-      const trend = await window.TINER_API.loadDashboardTrends(portfolioId);
+      // Phase 2: 12-month raw trends. Merge into the envelope when done.
+      const rawTrend = await window.TINER_API.loadDashboardTrends();
       if (req !== reqRef.current) return;
-      setState(s => ({ ...s, envelope: { ...s.envelope, trend }, lastSyncedAt: new Date() }));
+      setState(s => ({ ...s, envelope: { ...s.envelope, rawTrend }, lastSyncedAt: new Date() }));
     } catch (err) {
       if (req !== reqRef.current) return;
       console.error('[Tiner] loadDashboard failed:', err);
       setState(s => ({ ...s, loading: false, error: err.message || String(err) }));
     }
-  }, [portfolioId, rangeKey]);
+  }, [rangeKey]);
 
   useEffectA(() => { load(); }, [load]);
 
@@ -164,12 +164,24 @@ function App() {
   const rangeKey = window.TINER_DATA.RANGES[tweaks.rangeKey] ? tweaks.rangeKey : 'last_15';
   const range = window.TINER_DATA.RANGES[rangeKey];
 
-  const { loading, error, envelope, lastSyncedAt, refresh } = useDashboardData(portfolioId, rangeKey);
+  const { loading, error, envelope, lastSyncedAt, refresh } = useDashboardData(rangeKey);
 
-  const data = envelope.snapshot;
-  const trend = envelope.trend;
+  // Filter the raw envelope by portfolio in-memory. This is what makes the
+  // portfolio dropdown change instantly — no network call.
+  const view = useMemoA(
+    () => window.TINER_API.computeViewForPortfolio(envelope, portfolioId),
+    [envelope, portfolioId]
+  );
+  const trend = useMemoA(
+    () => envelope.rawTrend
+      ? window.TINER_API.computeTrendForPortfolio(envelope.rawTrend, envelope.propertyPortfolioIdx, portfolioId)
+      : window.TINER_DATA.makeEmptyTrend(envelope.months.length || window.TINER_CONFIG.trendMonths),
+    [envelope.rawTrend, envelope.propertyPortfolioIdx, envelope.months, portfolioId]
+  );
+
+  const data = view.snapshot;
   const months = envelope.months;
-  const rows = envelope.rows;
+  const rows = view.rows;
   const portfolios = envelope.portfolios;
 
   // Apply accent via CSS var

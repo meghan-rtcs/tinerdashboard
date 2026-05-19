@@ -93,11 +93,12 @@ const EMPTY_ROWS = {
 };
 
 const EMPTY_ENVELOPE = {
-  portfolios: [{ id: 'all', label: 'All Portfolios', units: 0 }],
-  months:     [],
-  snapshot:   EMPTY_SNAPSHOT,
-  trend:      EMPTY_TREND,
-  rows:       EMPTY_ROWS,
+  portfolios:           [{ id: 'all', label: 'All Portfolios', units: 0 }],
+  months:               [],
+  raw:                  null,
+  propertyPortfolioIdx: new Map(),
+  range:                { from: '', to: '' },
+  rawTrend:             null,
 };
 
 window.TINER_DATA = {

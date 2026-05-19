@@ -36,7 +36,8 @@ const AUTH_HEADER = 'Basic ' + Buffer
 
 const pool = new Pool({ connectionString: DATABASE_URL });
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 30 * 60 * 1000;        // serve cached entries up to 30 min old as "fresh"
+const CACHE_MAX_STALE_MS = 24 * 60 * 60 * 1000;  // serve stale up to 24h old while refreshing in background
 
 // Maps the report keys used by the frontend (legacy v0 names) to the
 // actual AppFolio v2 Reports API endpoint names. See attached API docs.
@@ -123,53 +124,10 @@ async function fetchFromAppFolio(report, params, attempt = 0) {
   return { status: res.status, data };
 }
 
-async function getCachedOrFetch(report, params) {
-  const hash = hashParams(params);
+// Tracks in-flight background refreshes so we don't kick off duplicate fetches.
+const refreshing = new Set();
 
-  if (params.as_of_date) {
-    const snap = await pool.query(
-      `SELECT data FROM daily_snapshots
-       WHERE report = $1 AND params_hash = $2
-       LIMIT 1`,
-      [report, hash]
-    );
-    if (snap.rowCount > 0) {
-      return { status: 200, data: snap.rows[0].data, source: 'snapshot' };
-    }
-  }
-
-  const cached = await pool.query(
-    `SELECT data, status, fetched_at FROM api_cache
-     WHERE report = $1 AND params_hash = $2`,
-    [report, hash]
-  );
-
-  if (cached.rowCount > 0) {
-    const age = Date.now() - new Date(cached.rows[0].fetched_at).getTime();
-    if (age < CACHE_TTL_MS && cached.rows[0].status === 200) {
-      return { status: cached.rows[0].status, data: cached.rows[0].data, source: 'cache' };
-    }
-  }
-
-  let fresh;
-  try {
-    fresh = await fetchFromAppFolio(report, params);
-  } catch (err) {
-    // Network blip — if we have ANY cached entry, return it stale rather than
-    // failing the whole dashboard.
-    if (cached.rowCount > 0 && cached.rows[0].status === 200) {
-      console.warn(`[cache] fetch failed for ${report}, serving stale:`, err.message);
-      return { status: 200, data: cached.rows[0].data, source: 'stale-cache' };
-    }
-    throw err;
-  }
-
-  // If fresh failed but we have a good cached copy, serve the cached copy.
-  if (fresh.status !== 200 && cached.rowCount > 0 && cached.rows[0].status === 200) {
-    console.warn(`[cache] fresh ${report} returned ${fresh.status}, serving stale cached copy`);
-    return { status: 200, data: cached.rows[0].data, source: 'stale-cache' };
-  }
-
+async function writeCache(report, hash, params, fresh) {
   await pool.query(
     `INSERT INTO api_cache (report, params_hash, params, data, status, fetched_at)
      VALUES ($1, $2, $3, $4, $5, NOW())
@@ -177,7 +135,6 @@ async function getCachedOrFetch(report, params) {
      SET data = EXCLUDED.data, status = EXCLUDED.status, fetched_at = EXCLUDED.fetched_at, params = EXCLUDED.params`,
     [report, hash, params, fresh.data, fresh.status]
   );
-
   if (params.as_of_date && fresh.status === 200) {
     await pool.query(
       `INSERT INTO daily_snapshots (snapshot_date, report, params_hash, params, data)
@@ -186,8 +143,111 @@ async function getCachedOrFetch(report, params) {
       [params.as_of_date, report, hash, params, fresh.data]
     );
   }
+}
+
+// Fire-and-forget background refresh; updates cache when done.
+function refreshInBackground(report, hash, params) {
+  const key = `${report}:${hash}`;
+  if (refreshing.has(key)) return;
+  refreshing.add(key);
+  (async () => {
+    try {
+      const fresh = await fetchFromAppFolio(report, params);
+      if (fresh.status === 200) await writeCache(report, hash, params, fresh);
+    } catch (err) {
+      console.warn(`[bg-refresh] ${report} failed:`, err.message);
+    } finally {
+      refreshing.delete(key);
+    }
+  })();
+}
+
+async function getCachedOrFetch(report, params) {
+  const hash = hashParams(params);
+
+  if (params.as_of_date) {
+    const snap = await pool.query(
+      `SELECT data FROM daily_snapshots WHERE report = $1 AND params_hash = $2 LIMIT 1`,
+      [report, hash]
+    );
+    if (snap.rowCount > 0) {
+      return { status: 200, data: snap.rows[0].data, source: 'snapshot' };
+    }
+  }
+
+  const cached = await pool.query(
+    `SELECT data, status, fetched_at FROM api_cache WHERE report = $1 AND params_hash = $2`,
+    [report, hash]
+  );
+
+  // Stale-while-revalidate: if we have a successful cached copy, return it
+  // immediately. If it's older than TTL but still within the max-stale window,
+  // also kick off a background refresh so the next caller gets fresh data.
+  if (cached.rowCount > 0 && cached.rows[0].status === 200) {
+    const age = Date.now() - new Date(cached.rows[0].fetched_at).getTime();
+    if (age < CACHE_TTL_MS) {
+      return { status: 200, data: cached.rows[0].data, source: 'cache' };
+    }
+    if (age < CACHE_MAX_STALE_MS) {
+      refreshInBackground(report, hash, params);
+      return { status: 200, data: cached.rows[0].data, source: 'stale-cache' };
+    }
+  }
+
+  // No usable cache — must fetch synchronously.
+  let fresh;
+  try {
+    fresh = await fetchFromAppFolio(report, params);
+  } catch (err) {
+    if (cached.rowCount > 0 && cached.rows[0].status === 200) {
+      console.warn(`[cache] fetch failed for ${report}, serving stale:`, err.message);
+      return { status: 200, data: cached.rows[0].data, source: 'stale-cache' };
+    }
+    throw err;
+  }
+  if (fresh.status !== 200 && cached.rowCount > 0 && cached.rows[0].status === 200) {
+    console.warn(`[cache] fresh ${report} returned ${fresh.status}, serving stale cached copy`);
+    return { status: 200, data: cached.rows[0].data, source: 'stale-cache' };
+  }
+
+  await writeCache(report, hash, params, fresh);
 
   return { ...fresh, source: 'live' };
+}
+
+// Warm the cache on startup so the first browser request renders instantly.
+// We pre-fetch the 8 reports the dashboard needs at boot (silently, in the
+// background) — by the time the user loads the page they hit warm cache.
+async function warmCacheOnBoot() {
+  // Must match the param shapes the dashboard actually sends (cache key
+  // includes a hash of params). Default range is "last 15 days" — same as
+  // the frontend's default rangeKey 'last_15'.
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const today = new Date();
+  const back = (n) => { const d = new Date(today); d.setDate(d.getDate() - n); return d; };
+  const ranged = { from_date: iso(back(15)), to_date: iso(today) };
+
+  const JOBS = [
+    // Param-less endpoints (directories)
+    ['property_directory', {}],
+    ['unit_directory',     {}],
+    // Endpoints the dashboard requests with the current date range
+    ['delinquency',        ranged],
+    ['unit_vacancy',       ranged],
+    ['lease_expirations',  ranged],
+    ['renewal_offers',     ranged],
+    ['work_orders',        ranged],
+  ];
+
+  console.log('[warm] pre-fetching snapshot reports…');
+  for (const [report, params] of JOBS) {
+    try {
+      await getCachedOrFetch(report, params);
+    } catch (err) {
+      console.warn(`[warm] ${report} failed:`, err.message);
+    }
+  }
+  console.log('[warm] snapshot warmup done');
 }
 
 const app = express();
@@ -320,4 +380,6 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`Tiner Dashboard server listening on http://0.0.0.0:${PORT}`);
   console.log(`AppFolio subdomain: ${APPFOLIO_SUBDOMAIN || '(not set)'}`);
   console.log(`Daily snapshot scheduled for 02:00 America/Los_Angeles`);
+  // Kick off cache warm-up in the background; don't block boot.
+  setTimeout(() => warmCacheOnBoot().catch(err => console.warn('[warm] failed:', err)), 1000);
 });

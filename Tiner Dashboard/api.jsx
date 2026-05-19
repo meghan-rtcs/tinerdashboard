@@ -483,30 +483,38 @@ function transformPropertyRows(raw, kind, rangeStart, rangeEnd) {
  * `as_of_date` set to each month's last day. The proxy can cache these
  * results — they don't change.
  */
-async function loadTrends(portfolioParam, months) {
+// Fetch raw monthly snapshots — NO portfolio filter so the cache is shared
+// across all portfolios. The client filters by portfolio after the fact.
+async function loadTrendsRaw(months) {
   const monthEnds = [];
   const now = new Date();
   for (let i = months - 1; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i + 1, 0); // last day of that month
+    const d = new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
     monthEnds.push(d.toISOString().slice(0, 10));
   }
-
-  // For each month: fetch delinquency, vacancy, lease_expirations, renewal_offers, work_orders.
-  // (Move-ins is Aptly, not AppFolio — excluded.)
-  const cfg = window.TINER_CONFIG;
-  const monthly = await Promise.all(monthEnds.map(async (asOf) => {
+  return Promise.all(monthEnds.map(async (asOf) => {
     const [delinq, vac, leases, offers, wo] = await Promise.all([
-      fetchReport(ENDPOINTS.delinquency,       { as_of_date: asOf, ...portfolioParam }).catch(() => null),
-      fetchReport(ENDPOINTS.unit_vacancy,      { as_of_date: asOf, ...portfolioParam }).catch(() => null),
-      fetchReport(ENDPOINTS.lease_expirations, { as_of_date: asOf, ...portfolioParam }).catch(() => null),
-      fetchReport(ENDPOINTS.renewal_offers,    { as_of_date: asOf, ...portfolioParam }).catch(() => null),
-      fetchReport(ENDPOINTS.work_orders,       { as_of_date: asOf, ...portfolioParam }).catch(() => null),
+      fetchReport(ENDPOINTS.delinquency,       { as_of_date: asOf }).catch(() => null),
+      fetchReport(ENDPOINTS.unit_vacancy,      { as_of_date: asOf }).catch(() => null),
+      fetchReport(ENDPOINTS.lease_expirations, { as_of_date: asOf }).catch(() => null),
+      fetchReport(ENDPOINTS.renewal_offers,    { as_of_date: asOf }).catch(() => null),
+      fetchReport(ENDPOINTS.work_orders,       { as_of_date: asOf }).catch(() => null),
     ]);
     return { asOf, delinq, vac, leases, offers, wo };
   }));
+}
+
+// Aggregate raw monthly snapshots into the {renewals, delinquency, …} shape
+// the charts expect. Filters each month's results by the given portfolio.
+function computeTrendForPortfolio(monthly, propertyPortfolioIdx, portfolioId) {
+  if (!monthly?.length) return window.TINER_DATA.makeEmptyTrend(0);
+  const cfg = window.TINER_CONFIG;
+  const matches = (r) => portfolioId === 'all'
+    || (propertyPortfolioIdx.get(r.property_id) || 'ungrouped') === portfolioId;
+  const f = (m, k) => (m[k]?.results || []).filter(matches);
 
   const renSeries = monthly.map(m => {
-    const offers = m.offers?.results || [];
+    const offers = f(m, 'offers');
     const renewed = offers.filter(o => /^renewed$/i.test(o.status || '')).length;
     const m2m     = offers.filter(o => /month\s*to\s*month/i.test(o.status || '')).length;
     const dnr     = offers.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
@@ -514,16 +522,12 @@ async function loadTrends(portfolioParam, months) {
     const retained = renewed + m2m;
     const decided  = retained + dnr;
     return {
-      expiring: offers.length,
-      renewed,
-      notice: dnr,
-      outstanding: pending,
+      expiring: offers.length, renewed, notice: dnr, outstanding: pending,
       rate: decided ? (retained / decided) * 100 : 0,
     };
   });
 
-  const turnRows = (m) => (m.wo?.results || []).filter(isUnitTurn);
-  const turnDone = (m) => turnRows(m).filter(w => isCompleted(w) && !isCanceled(w));
+  const turnDone = (m) => f(m, 'wo').filter(w => isUnitTurn(w) && isCompleted(w) && !isCanceled(w));
 
   return {
     renewals: {
@@ -534,12 +538,12 @@ async function loadTrends(portfolioParam, months) {
       rate:        renSeries.map(r => r.rate),
     },
     delinquency: {
-      total:  monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r.delinquent_rent || 0), 0)),
-      d0_30:  monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r['00_to30'] || 0), 0)),
-      d30_60: monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r['30_to60'] || 0), 0)),
-      d60_90: monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r['60_to90'] || 0), 0)),
-      d90:    monthly.map(m => (m.delinq?.results || []).reduce((s, r) => s + Number(r['90_plus'] || 0), 0)),
-      baby:   monthly.map(m => (m.delinq?.results || []).filter(r =>
+      total:  monthly.map(m => f(m, 'delinq').reduce((s, r) => s + Number(r.delinquent_rent || 0), 0)),
+      d0_30:  monthly.map(m => f(m, 'delinq').reduce((s, r) => s + Number(r['00_to30'] || 0), 0)),
+      d30_60: monthly.map(m => f(m, 'delinq').reduce((s, r) => s + Number(r['30_to60'] || 0), 0)),
+      d60_90: monthly.map(m => f(m, 'delinq').reduce((s, r) => s + Number(r['60_to90'] || 0), 0)),
+      d90:    monthly.map(m => f(m, 'delinq').reduce((s, r) => s + Number(r['90_plus'] || 0), 0)),
+      baby:   monthly.map(m => f(m, 'delinq').filter(r =>
         Number(r.delinquent_rent) > 0 &&
         Number(r.delinquent_rent) < cfg.thresholds.delinquencyBabyBalance
       ).length),
@@ -559,16 +563,12 @@ async function loadTrends(portfolioParam, months) {
     moveins: { avg_minutes: monthly.map(() => 0), completed: monthly.map(() => 0), rushed: monthly.map(() => 0) },
     vacancy: {
       occupancy: monthly.map(m => {
-        const rows = m.vac?.results || [];
+        const rows = f(m, 'vac');
         if (!rows.length) return 0;
-        // unit_vacancy lists ONLY vacant/notice units — for occupancy we'd need
-        // total units too. Approximate with: (rented_vacant / total_in_report)
-        // as a near-occupancy proxy. Replaced by a real calc once units count
-        // is passed through.
         const rented = rows.filter(u => /Rented/i.test(u.unit_status || '')).length;
         return rows.length ? (rented / rows.length) * 100 : 0;
       }),
-      unrented:  monthly.map(m => (m.vac?.results || []).filter(u => /Unrented/i.test(u.unit_status || '')).length),
+      unrented:  monthly.map(m => f(m, 'vac').filter(u => /Unrented/i.test(u.unit_status || '')).length),
     },
   };
 }
@@ -576,31 +576,25 @@ async function loadTrends(portfolioParam, months) {
 /* ── Main entry point ──────────────────────────────────────────────── */
 
 /**
- * Load everything the dashboard needs.
- * @param {string} portfolioId  'all' or a property_group id
- * @param {string} rangeKey     a key from TINER_DATA.RANGES
+ * Phase 1: load everything ONCE, ignoring portfolio. The client filters by
+ * portfolio after the fact via computeViewForPortfolio() — so switching the
+ * portfolio dropdown is instant and never hits the network.
+ * @param {string} rangeKey  a key from TINER_DATA.RANGES
  */
-async function loadDashboard(portfolioId, rangeKey) {
+async function loadDashboard(rangeKey) {
   const { from, to } = resolveRange(rangeKey);
-  const portfolioParam = portfolioId && portfolioId !== 'all'
-    ? { property_group_id: portfolioId }
-    : {};
-  const reportParams = { from_date: from, to_date: to, ...portfolioParam };
+  const reportParams = { from_date: from, to_date: to };
 
-  // Kick off everything in parallel. Move-ins + applications come from Aptly,
-  // not AppFolio, so we don't fetch them here — the panels render a stub.
   const raw = await fetchMany({
-    portfolios:   fetchReport(ENDPOINTS.property_groups, {}),
     delinquency:  fetchReport(ENDPOINTS.delinquency, reportParams),
     vacancy:      fetchReport(ENDPOINTS.unit_vacancy, reportParams),
-    units:        fetchReport(ENDPOINTS.unit_directory, portfolioParam),
+    units:        fetchReport(ENDPOINTS.unit_directory, {}),
     leaseExp:     fetchReport(ENDPOINTS.lease_expirations, reportParams),
     renewalOff:   fetchReport(ENDPOINTS.renewal_offers, reportParams),
     workOrders:   fetchReport(ENDPOINTS.work_orders, reportParams),
     properties:   fetchReport(ENDPOINTS.property_directory, {}),
   });
 
-  // Surface the first hard error.
   for (const [k, v] of Object.entries(raw)) {
     if (v instanceof Error) throw new Error(`Failed to load ${k}: ${v.message}`);
   }
@@ -608,43 +602,74 @@ async function loadDashboard(portfolioId, rangeKey) {
   const propertyPortfolioIdx = buildPropertyPortfolioIndex(raw.properties);
 
   return {
-    portfolios: transformPortfolios(raw.properties),
-    months:     rollingMonths(window.TINER_CONFIG.trendMonths),
-    snapshot: {
-      delinquency:  transformDelinquency(raw.delinquency),
-      vacancy:      transformVacancy(raw.vacancy, raw.units, propertyPortfolioIdx),
-      renewals:     transformRenewals(raw.leaseExp, raw.renewalOff),
-      turns:        transformUnitTurns(raw.workOrders),
-      moveins:      transformMoveIns(),
-      applications: transformApplications(),
-      properties:   transformProperties(raw.properties, from, to),
-    },
-    trend: window.TINER_DATA.makeEmptyTrend(window.TINER_CONFIG.trendMonths),  // placeholder; loadDashboardTrends fills this in
-    rows: {
-      delinquentTenants: transformDelinquentRows(raw.delinquency, propertyPortfolioIdx),
-      vacantUnits:       transformVacantRows(raw.vacancy, propertyPortfolioIdx),
-      unitTurns:         transformUnitTurnRows(raw.workOrders, propertyPortfolioIdx),
-      moveIns:           transformMoveInRows(),
-      renewalsExpiring:  transformRenewalsExpiringRows(raw.leaseExp, propertyPortfolioIdx),
-      renewalsNotice:    transformRenewalsNoticeRows(raw.leaseExp, propertyPortfolioIdx),
-      propertiesGained:  transformPropertyRows(raw.properties, 'gained', from, to),
-      propertiesLost:    transformPropertyRows(raw.properties, 'lost', from, to),
-    },
+    portfolios:    transformPortfolios(raw.properties),
+    months:        rollingMonths(window.TINER_CONFIG.trendMonths),
+    raw,
+    propertyPortfolioIdx,
+    range:         { from, to },
+    rawTrend:      null,  // filled in by phase 2
   };
 }
 
-// Trends are expensive (N months × 5 reports). Loaded as a second phase so the
-// snapshot can render immediately while charts fill in.
-async function loadDashboardTrends(portfolioId) {
-  const portfolioParam = portfolioId && portfolioId !== 'all'
-    ? { property_group_id: portfolioId }
-    : {};
+// Phase 2: trends. No portfolio param — cached once, filtered client-side.
+async function loadDashboardTrends() {
   try {
-    return await loadTrends(portfolioParam, window.TINER_CONFIG.trendMonths);
+    return await loadTrendsRaw(window.TINER_CONFIG.trendMonths);
   } catch (e) {
     console.warn('Trend data unavailable:', e);
-    return window.TINER_DATA.makeEmptyTrend(window.TINER_CONFIG.trendMonths);
+    return null;
   }
+}
+
+// Compute the {snapshot, rows} view for a given portfolio from the raw
+// envelope. Pure, fast, runs on every portfolio change.
+function computeViewForPortfolio(envelope, portfolioId) {
+  const { raw, propertyPortfolioIdx, range } = envelope;
+  if (!raw) {
+    return {
+      snapshot: window.TINER_DATA.EMPTY_SNAPSHOT,
+      rows:     window.TINER_DATA.EMPTY_ROWS,
+    };
+  }
+  const matches = (r) => portfolioId === 'all'
+    || (propertyPortfolioIdx.get(r.property_id) || 'ungrouped') === portfolioId;
+  const filterResults = (raw) => ({ results: (raw?.results || []).filter(matches) });
+
+  const fDelinq  = filterResults(raw.delinquency);
+  const fVac     = filterResults(raw.vacancy);
+  const fUnits   = filterResults(raw.units);
+  const fLeases  = filterResults(raw.leaseExp);
+  const fOffers  = filterResults(raw.renewalOff);
+  const fWO      = filterResults(raw.workOrders);
+
+  // Properties: filter by PORTFOLIO_KEY since they don't have property_id.
+  const fProps = {
+    results: portfolioId === 'all'
+      ? (raw.properties?.results || [])
+      : (raw.properties?.results || []).filter(p => PORTFOLIO_KEY(p) === portfolioId),
+  };
+
+  return {
+    snapshot: {
+      delinquency:  transformDelinquency(fDelinq),
+      vacancy:      transformVacancy(fVac, fUnits, propertyPortfolioIdx),
+      renewals:     transformRenewals(fLeases, fOffers),
+      turns:        transformUnitTurns(fWO),
+      moveins:      transformMoveIns(),
+      applications: transformApplications(),
+      properties:   transformProperties(fProps, range.from, range.to),
+    },
+    rows: {
+      delinquentTenants: transformDelinquentRows(fDelinq, propertyPortfolioIdx),
+      vacantUnits:       transformVacantRows(fVac, propertyPortfolioIdx),
+      unitTurns:         transformUnitTurnRows(fWO, propertyPortfolioIdx),
+      moveIns:           transformMoveInRows(),
+      renewalsExpiring:  transformRenewalsExpiringRows(fLeases, propertyPortfolioIdx),
+      renewalsNotice:    transformRenewalsNoticeRows(fLeases, propertyPortfolioIdx),
+      propertiesGained:  transformPropertyRows(fProps, 'gained', range.from, range.to),
+      propertiesLost:    transformPropertyRows(fProps, 'lost', range.from, range.to),
+    },
+  };
 }
 
 window.TINER_API = {
@@ -654,4 +679,6 @@ window.TINER_API = {
   rollingMonths,
   loadDashboard,
   loadDashboardTrends,
+  computeViewForPortfolio,
+  computeTrendForPortfolio,
 };
