@@ -31,9 +31,7 @@ function normalizeCard(card) {
   const isIncomplete = uuid === 'app-incomplete' || uuid === 'app-some-incomplete';
   const isScreening = uuid === 'pending-screening' || uuid === 'pending-decision';
   const isDecided = !isCancelled && !isIncomplete && !isScreening;
-  const rent = card.rent && card.rent.amount != null ? card.rent.amount : null;
-  const startDate = card.startDate || null;
-  const isConverted = isApproved && !!startDate && rent != null;
+  const isDenied = uuid === 'application-denied';
   const created = card.appCreated ? new Date(card.appCreated) : null;
   const applicant = (card.appPrimaryApplicant && card.appPrimaryApplicant[0] && card.appPrimaryApplicant[0].name) || '—';
   const location = (card.appLocation && card.appLocation[0] && card.appLocation[0].name) || '—';
@@ -41,11 +39,11 @@ function normalizeCard(card) {
     uuid,
     stage: APTLY_STAGE[uuid] || (status.status || 'unknown'),
     statusLabel: status.status || APTLY_STAGE[uuid] || 'Unknown',
-    isApproved, isCancelled, isIncomplete, isScreening, isDecided, isConverted,
+    isApproved, isCancelled, isIncomplete, isScreening, isDecided, isDenied,
     archived: !!card.archived,
     created: created && !isNaN(created.getTime()) ? created : null,
     createdDay: card.appCreated ? String(card.appCreated).slice(0, 10) : null,
-    rent, startDate, applicant, location,
+    applicant, location,
   };
 }
 
@@ -110,9 +108,9 @@ function ApplicationsSection() {
     const applied = cards.length;
     const screening = cards.filter((c) => c.isScreening).length;
     const approved = cards.filter((c) => c.isApproved).length;
-    const converted = cards.filter((c) => c.isConverted).length;
+    const denied = cards.filter((c) => c.isDenied).length;
     const screeningActive = cards.filter((c) => c.isScreening && !c.archived).length;
-    return { applied, screening, approved, converted, screeningActive };
+    return { applied, screening, approved, denied, screeningActive };
   }, [cards]);
 
   // ── Widget 3: approval % ──────────────────────────────────────────────
@@ -191,7 +189,7 @@ function ApplicationsSection() {
           <StageBar label="Applied" count={funnel.applied} total={funnel.applied} color={C.blue} />
           <StageBar label="In screening" count={funnel.screening} total={funnel.applied} color={C.warn} accentLabel={`${funnel.screeningActive} active`} />
           <StageBar label="Approved" count={funnel.approved} total={funnel.applied} color={C.good} />
-          <StageBar label="Converted" count={funnel.converted} total={funnel.applied} color={C.green} accentLabel="approved + lease started" />
+          <StageBar label="Denied" count={funnel.denied} total={funnel.applied} color={C.red} />
         </div>
 
         {/* Trend */}
