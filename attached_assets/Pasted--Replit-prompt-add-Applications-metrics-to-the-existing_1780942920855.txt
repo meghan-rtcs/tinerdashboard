@@ -1,0 +1,86 @@
+# Replit prompt — add Applications metrics to the existing tab
+
+> Paste everything below into the Replit agent for the target client's app.
+
+---
+
+**Goal:** Add four application widgets — an app count, a status/funnel breakdown, an approval %, and a daily trend chart — to the dashboard. **Do NOT create a new tab, route, or nav item.** Add these to the ONE existing tab/page the app already has, appended below the current content. Reuse the existing styling, panels, and chart components already in this app. Don't touch any other logic on the tab.
+
+## Values you must fill in first (client-specific — these are different per client)
+
+- **Aptly board ID:** `<<BOARD_ID>>` — used in the endpoint `https://core-api.getaptly.com/api/board/<<BOARD_ID>>`. (Every client board has its own ID.)
+- **Auth token:** read from a Replit Secret named `APTLY_CORE_TOKEN`. Send it as the header `x-token: <token>`. **Do not hardcode the token in source.**
+- **Region custom-field key:** `<<REGION_FIELD_KEY>>` — the per-card field that holds the property portfolio / region (in the source app this was `xb9H3fqHdwPZrSght`, the "Mirror Property Portfolio" field). It is a per-board key, so look it up on a sample card. If the target app has no region concept, skip all "by region" grouping.
+- **Region label prefix to strip:** `<<REGION_PREFIX>>` (the source data used `"RZ: "`, e.g. `"RZ: Sonoma"`). Strip it for display; map null/empty to `"Unassigned"`.
+
+## Data fetching (server-side)
+
+1. Page through the board until all cards are retrieved:
+   `GET https://core-api.getaptly.com/api/board/<<BOARD_ID>>?page=0&pageSize=100&includeArchived=true`
+   The response is `{ data: [...cards], count, page, pageSize }`. Increment `page` until you've collected `count` records (or a page returns fewer than `pageSize`). Add a ~0.3s pause between pages and retry a page once on timeout.
+2. Cache the full card list in memory with a 1-hour TTL. Expose it on a small endpoint (e.g. `GET /api/applications` returning `{ count, cards }`, with `?refresh=1` to force a re-fetch). All metrics below are computed **client-side** from this card list.
+
+## Card fields used
+
+`appCreated` (ISO date), `appStatus.uuid`, `appStatus.status` (human label), `appStatusIsApproved` (bool), `appCancelled` (bool), `archived` (bool), `appPrimaryApplicant[0].name`, `appLocation[0].name`, `startDate` (ISO or null), `rent.amount` (cents or null), and the region field above.
+
+**Status uuid → stage map** (handle unknown uuids gracefully by falling back to `appStatus.status`):
+
+| uuid | stage |
+|---|---|
+| `app-incomplete`, `app-some-incomplete` | incomplete |
+| `pending-screening`, `pending-decision` | screening |
+| `application-approved` | approved |
+| `application-denied` | denied |
+| `application-cancelled` | cancelled |
+| `application-closed` | closed |
+
+Define these per-card booleans up front:
+- `isApproved   = !!appStatusIsApproved`
+- `isCancelled  = !!appCancelled`
+- `isIncomplete = uuid === 'app-incomplete' || uuid === 'app-some-incomplete'`
+- `isScreening  = uuid === 'pending-screening' || uuid === 'pending-decision'`
+- `isDecided    = !isCancelled && !isIncomplete && !isScreening`
+- `isConverted  = isApproved && !!startDate && rent != null && rent.amount != null`
+
+## Widget 1 — Application count
+
+- **Big number:** count of cards where `appCreated` is within the last **30 days** (`now - appCreated <= 30d`).
+- **Delta badge:** that count minus the count in the prior 30-day window (cards 30–60 days old). Show `+N` / `-N` / `Flat`.
+- **Subtext:** count where `isApproved` within the same 30-day window → "N approved in window".
+- *(If the app already has a global date selector, drive the window off it instead of a fixed 30 days.)*
+
+## Widget 2 — Status / funnel breakdown
+
+Horizontal progress bars, count on the right, each bar's width = `count / Applied * 100%`:
+- **Applied:** total cards (after region filter).
+- **In Screening:** `isScreening` count.
+- **Approved:** `isApproved` count.
+- **Converted:** `isConverted` count.
+
+Also surface an **"In Screening (active)"** stat = `isScreening && !archived` count.
+
+## Widget 3 — Approval %
+
+- **Formula:** `approved / decided * 100`, where
+  `approved = count(isApproved && !isCancelled)` and
+  `decided  = count(isDecided)` (i.e. exclude incomplete, screening, and cancelled from the denominator — only count applications that reached a decision).
+- **Subtext:** "`approved` of `decided` decided".
+- **Color:** green at/above 60%, red below 60% (call it the target threshold; make it easy to change).
+
+## Widget 4 — Application trend chart (line)
+
+- Build a daily series: for the last `days` (toggle **30d / 90d**), create one bucket per day keyed `YYYY-MM-DD`, initialized to 0. For each card, increment the bucket matching `appCreated.slice(0,10)`. Sort ascending by date and plot count-per-day.
+- X-axis = dates, Y-axis = new applications created that day.
+- Show an empty state if the series is all zeros or has fewer than 2 points.
+- Reuse the app's existing line-chart/SVG component if it has one.
+
+## Optional — by-region grouping (only if `<<REGION_FIELD_KEY>>` exists)
+
+Group cards by the region field. For each region show total count and an approval % computed the same way as Widget 3 (`approved / decided`) restricted to that region, e.g. "65.0% · 13/20". A region chip strip that filters all four widgets to the selected region is a nice-to-have, not required.
+
+## Rules
+
+- **One tab only.** Append these widgets to the existing tab; do not add navigation, routes, or a separate page.
+- Money fields are `{ amount: NUMBER, currency }` with `amount` in cents.
+- Treat missing/unknown statuses, missing region, and null `appCreated` gracefully (don't crash; bucket unknowns sensibly).

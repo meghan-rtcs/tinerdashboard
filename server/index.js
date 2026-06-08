@@ -22,6 +22,17 @@ if (!APPFOLIO_CLIENT_ID || !APPFOLIO_CLIENT_SECRET || !APPFOLIO_SUBDOMAIN) {
 
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 
+// ── Aptly (getaptly.com) Applications board ──────────────────────────────
+// The applications widgets read from a single Aptly board via its core API.
+// Token lives in a Replit Secret (never hardcoded). Board id is taken from
+// the board URL (https://app.getaptly.com/screening/<BOARD_ID>); override via
+// env if it ever changes.
+const APTLY_CORE_TOKEN = process.env.APTLY_CORE_TOKEN || '';
+const APTLY_BOARD_ID = process.env.APTLY_BOARD_ID || 'zWL2tPF9fdGHnjpdD';
+const APTLY_TTL_MS = 60 * 60 * 1000;  // cache the full card list for 1 hour
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 function todayInLA() {
   const fmt = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Los_Angeles',
@@ -265,9 +276,95 @@ async function warmCacheOnBoot() {
   console.log('[warm] snapshot warmup done');
 }
 
+// In-memory cache of the full Aptly card list (1-hour TTL). All applications
+// metrics are computed client-side from this list.
+let aptlyCache = { at: 0, cards: null, count: 0 };
+let aptlyInflight = null;
+
+async function fetchAptlyPage(page, pageSize, attempt = 0) {
+  const url = `https://core-api.getaptly.com/api/board/${APTLY_BOARD_ID}`
+    + `?page=${page}&pageSize=${pageSize}&includeArchived=true`;
+  try {
+    const res = await fetch(url, {
+      headers: { 'x-token': APTLY_CORE_TOKEN, Accept: 'application/json' },
+      signal: AbortSignal.timeout(20000),
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch { data = { error: { message: text.slice(0, 300) } }; }
+    if (!res.ok) {
+      const msg = (data && data.error && data.error.message) || `HTTP ${res.status}`;
+      const err = new Error(`Aptly: ${msg}`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  } catch (err) {
+    // Retry a page once on timeout / transient network failure.
+    const transient = err.name === 'TimeoutError' || err.name === 'AbortError' || /fetch failed|network|timeout/i.test(err.message || '');
+    if (attempt < 1 && transient) {
+      await sleep(800);
+      return fetchAptlyPage(page, pageSize, attempt + 1);
+    }
+    throw err;
+  }
+}
+
+// Page through the board until every card is collected, then return the list.
+async function fetchAllAptlyCards() {
+  const pageSize = 100;
+  let page = 0;
+  let all = [];
+  let count = Infinity;
+  // Hard cap on pages as a safety valve against an unbounded loop.
+  while (all.length < count && page < 200) {
+    const data = await fetchAptlyPage(page, pageSize);
+    const batch = Array.isArray(data.data) ? data.data : [];
+    if (typeof data.count === 'number') count = data.count;
+    all = all.concat(batch);
+    if (batch.length < pageSize) break;  // last page
+    page += 1;
+    await sleep(300);  // be gentle on the Aptly API between pages
+  }
+  return { cards: all, count: all.length };
+}
+
+async function getAptlyCards(forceRefresh) {
+  const fresh = aptlyCache.cards && (Date.now() - aptlyCache.at) < APTLY_TTL_MS;
+  if (!forceRefresh && fresh) return { ...aptlyCache, source: 'cache' };
+  if (aptlyInflight) return aptlyInflight;
+  aptlyInflight = (async () => {
+    try {
+      const { cards, count } = await fetchAllAptlyCards();
+      aptlyCache = { at: Date.now(), cards, count };
+      return { ...aptlyCache, source: 'live' };
+    } finally {
+      aptlyInflight = null;
+    }
+  })();
+  return aptlyInflight;
+}
+
 const app = express();
 
 app.get('/healthz', (_req, res) => res.json({ ok: true }));
+
+// Applications board (Aptly). Returns { count, cards }. `?refresh=1` forces a
+// re-fetch, bypassing the 1-hour cache.
+app.get('/api/applications', async (req, res) => {
+  if (!APTLY_CORE_TOKEN) {
+    return res.status(503).json({ error: 'APTLY_CORE_TOKEN is not configured.' });
+  }
+  try {
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    const r = await getAptlyCards(force);
+    res.setHeader('X-Aptly-Source', r.source);
+    res.json({ count: r.count, cards: r.cards });
+  } catch (err) {
+    console.error('[aptly] failed:', err.message);
+    res.status(502).json({ error: err.message });
+  }
+});
 
 app.get('/api/appfolio/:report', async (req, res) => {
   const { report } = req.params;

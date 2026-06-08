@@ -269,6 +269,11 @@ function App() {
               <div className="span-2">
                 <PropertiesSection data={data} onDrill={drill}/>
               </div>
+
+              {/* Applications (Aptly) — full width, appended to the single tab */}
+              <div className="span-2">
+                <ApplicationsSection/>
+              </div>
             </div>
           </React.Fragment>
         )}
