@@ -121,12 +121,10 @@ function TopStrip({ data, trend, onDrill }) {
         icon={Icon.wrench({ style: { color: turnsFlagged ? C.red : C.warn } })}
       />
       <StatCard
-        label="Move-Ins — Avg Time"
-        value={'—'}
-        sub={`${data.moveins.completed_30d} completed (30d) · timing coming soon from Aptly`}
+        label="Move-Ins (30d)"
+        value={`${data.moveins.completed_30d}`}
+        sub="completed in the last 30 days"
         accentColor={C.blue}
-        sparkData={hasTrend ? trend.moveins.avg_minutes : null}
-        sparkColor={C.blue}
         alert={false}
         onClick={() => onDrill('moveins')}
         icon={Icon.clock({ style: { color: C.blue } })}
@@ -369,115 +367,40 @@ function UnitTurnsSection({ data, trend, months, rows, portfolioId, onDrill }) {
   );
 }
 
-// ================ Move-Ins (PRIORITY) — start/complete timing ================
-function MoveInsSection({ data, trend, months, rows, portfolioId, onDrill }) {
+// ================ Move-Ins — count from AppFolio tenant tickler ================
+function MoveInsSection({ data, rows, portfolioId, onDrill }) {
   const m = data.moveins;
-  if (m?.coming_soon) {
-    return (
-      <SectionCard title="Move-Ins" accent={C.blue} onExpand={() => onDrill('moveins')}>
-        <div className="kpi-strap">
-          <span className="big">{m.completed_30d}</span>
-          <span className="lbl">move-ins completed in the last 30 days · tenant tickler</span>
-        </div>
-        <div className="minigrid-3" style={{ marginTop: 12 }}>
-          <div className="minicard">
-            <div className="lbl">Avg minutes (start → complete)</div>
-            <div className="v" style={{ color: 'var(--text-muted)' }}>—</div>
-            <div className="meta">coming soon · Aptly</div>
-          </div>
-          <div className="minicard">
-            <div className="lbl">Suspected click-through</div>
-            <div className="v" style={{ color: 'var(--text-muted)' }}>—</div>
-            <div className="meta">coming soon · Aptly</div>
-          </div>
-          <div className="minicard">
-            <div className="lbl">Slow (&gt; 24h)</div>
-            <div className="v" style={{ color: 'var(--text-muted)' }}>—</div>
-            <div className="meta">coming soon · Aptly</div>
-          </div>
-        </div>
-        <div className="callout" style={{ marginTop: 14 }}>
-          <strong>Heads-up:</strong> the count above is real (from AppFolio's tenant tickler).
-          Timing metrics — average duration, 2–24h band, and rushed/slow flags — are tracked in Aptly and will appear here once that integration is wired up.
-        </div>
-      </SectionCard>
-    );
-  }
   const allMI = rows?.moveIns || [];
   const recent = (portfolioId === 'all' ? allMI : allMI.filter(x => x.portfolio === portfolioId)).slice(0, 8);
-
-  // Find max minutes for timeline scaling — cap display at 240 min
-  const SCALE_MAX = 240;
-  const scaleClamp = (mins) => Math.min(mins, SCALE_MAX) / SCALE_MAX * 100;
 
   return (
     <SectionCard
       title="Move-Ins"
       accent={C.blue}
-      priority
       onExpand={() => onDrill('moveins')}
     >
       <div className="kpi-strap">
-        <span className="big">{fmt.duration(m.avg_minutes)}</span>
-        <span className="lbl">avg from start → completion · {m.completed_30d} move-ins last 30 days</span>
+        <span className="big">{m.completed_30d}</span>
+        <span className="lbl">move-ins completed in the last 30 days</span>
       </div>
 
-      <div className="minigrid-3" style={{ marginBottom: 14 }}>
-        <div className="minicard">
-          <div className="lbl">Healthy pace</div>
-          <div className="v" style={{ color: C.good }}>{m.under_2h}</div>
-          <div className="meta">under 2 hours</div>
-        </div>
-        <div className="minicard">
-          <div className="lbl" style={{ color: C.amber }}>Click-through?</div>
-          <div className="v" style={{ color: '#b87a20' }}>{m.rushed_count}</div>
-          <div className="meta">under 5 min — suspicious</div>
-        </div>
-        <div className="minicard">
-          <div className="lbl" style={{ color: C.red }}>Delayed</div>
-          <div className="v" style={{ color: C.red }}>{m.slow_count}</div>
-          <div className="meta">over 24 hours</div>
-        </div>
-      </div>
-
-      <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 6, fontWeight: 600, display: 'flex', justifyContent: 'space-between' }}>
-        <span>Recent move-ins — start to completion</span>
-        <span style={{ fontFamily: 'JetBrains Mono, monospace', textTransform: 'none', letterSpacing: 0 }}>0 ────── 1h ────── 2h ──── 4h+</span>
-      </div>
-      <div className="move-timeline">
-        {recent.map(r => {
-          let toneCls = r.tone;
-          const widthPct = scaleClamp(r.minutes);
-          return (
-            <div key={r.id} className="move-row" onClick={() => onDrill('moveins')}>
-              <div className="who">
-                <span className="nm">{r.tenant}</span>
-                <span className="un">{r.unit} · {r.date}</span>
-              </div>
-              <div className="tlane">
-                <div className="tick" style={{ left: '25%' }}/>
-                <div className="tick" style={{ left: '50%' }}/>
-                <div className="tick" style={{ left: '75%' }}/>
-                <div className={`seg ${toneCls}`} style={{ left: 0, width: `${widthPct}%` }}>
-                  {r.start} → {r.end}
+      {recent.length > 0 && (
+        <div className="metric-list" style={{ marginTop: 8 }}>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 6, fontWeight: 600 }}>Recent move-ins</div>
+          {recent.map(r => (
+            <div key={r.id} className="prop-row" style={{ cursor: 'pointer' }} onClick={() => onDrill('moveins')}>
+              <div className="info">
+                <div className="icon-circle" style={{ background: 'var(--tiner-red-soft)', color: C.blue }}>{Icon.key ? Icon.key() : Icon.building()}</div>
+                <div>
+                  <div className="lbl">{r.tenant}</div>
+                  <div className="meta">{r.unit}</div>
                 </div>
               </div>
-              <div className={`dur ${toneCls}`}>{fmt.duration(r.minutes)}</div>
+              <div className="v" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 13 }}>{r.date}</div>
             </div>
-          );
-        })}
-      </div>
-
-      <div className="move-legend">
-        <span className="lg"><span className="swatch" style={{ background: '#b87a20' }}/>Click-through &lt; 5 min</span>
-        <span className="lg"><span className="swatch" style={{ background: C.good }}/>Healthy 5 min – 2 h</span>
-        <span className="lg"><span className="swatch" style={{ background: C.warn }}/>Slow 2 – 24 h</span>
-        <span className="lg"><span className="swatch" style={{ background: C.red }}/>Delayed &gt; 24 h</span>
-      </div>
-
-      <div className="callout">
-        <strong>Note:</strong> we surface anything under 5 minutes as a likely click-through (someone marked every step done at once instead of doing the work). Three move-ins this period hit that pattern — worth flagging with the on-site teams.
-      </div>
+          ))}
+        </div>
+      )}
     </SectionCard>
   );
 }
@@ -547,33 +470,6 @@ function VacancySection({ data, trend, months, onDrill }) {
   );
 }
 
-// ================ Applications ================
-function ApplicationsSection({ data, onDrill }) {
-  return <ComingSoonSection title="Applications" source="Aptly API"/>;
-}
-
-// ================ Coming Soon placeholder (Aptly-sourced panels) ================
-function ComingSoonSection({ title, source }) {
-  return (
-    <SectionCard title={title} accent={C.neutral}>
-      <div style={{
-        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-        padding: '48px 16px', textAlign: 'center', gap: 10,
-      }}>
-        <div style={{
-          width: 46, height: 46, borderRadius: '50%',
-          background: 'var(--tiner-red-soft)', color: 'var(--tiner-red-dark)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}>{Icon.clock ? Icon.clock() : Icon.refresh()}</div>
-        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)' }}>Coming soon</div>
-        <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-          Data will flow in from the <strong>{source}</strong> once that integration is live.
-        </div>
-      </div>
-    </SectionCard>
-  );
-}
-
 // ================ Properties ================
 function PropertiesSection({ data, onDrill }) {
   const p = data.properties;
@@ -622,5 +518,5 @@ function PropertiesSection({ data, onDrill }) {
 
 Object.assign(window, {
   TopStrip, RenewalsSection, DelinquencySection, UnitTurnsSection, MoveInsSection,
-  VacancySection, ApplicationsSection, PropertiesSection, C,
+  VacancySection, PropertiesSection, C,
 });

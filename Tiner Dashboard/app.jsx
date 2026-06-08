@@ -266,7 +266,6 @@ function App() {
 
               {/* Secondary */}
               <VacancySection data={data} trend={trend} months={months} onDrill={drill}/>
-              <ApplicationsSection data={data} onDrill={drill}/>
               <div className="span-2">
                 <PropertiesSection data={data} onDrill={drill}/>
               </div>

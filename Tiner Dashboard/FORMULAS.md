@@ -7,8 +7,6 @@ Every number shown on the dashboard, with the exact calculation and the AppFolio
 | Constant | Value | Used by |
 |---|---|---|
 | `unitTurnDaysTarget` | **14 days** | Unit Turns: flag any turn open more than this |
-| `moveInRushedMinutes` | **5 min** | Move-Ins: under this = suspected click-through |
-| `moveInSlowHours` | **24 hr** | Move-Ins: over this = delayed |
 | `delinquencyBabyBalance` | **$200** | Delinquency: balances under this = "baby" |
 | `delinquencyLargeBalance` | **$1,000** | Delinquency: balances at/above this = "large" |
 
@@ -76,16 +74,12 @@ A work order is:
 ---
 
 ## Move-Ins
-*(Currently shown as "Coming soon — Aptly API". Numbers below are the formulas the section will use once the Aptly feed is wired up.)*
+*(Count-only, sourced entirely from AppFolio's `tenant_tickler` report.)*
 
 | Metric | Formula |
 |---|---|
-| `avg_minutes` | average of `(completed_at − started_at)` in minutes, over move-ins in the last 30 days |
-| `completed_30d` | count of completed move-ins in the window |
-| `rushed_count` (click-through) | move-ins under **5 minutes** start → completion |
-| `under_2h` | move-ins from 5 min to 2 hr (healthy) |
-| `between_2_24h` | 2 – 24 hr (slow) |
-| `slow_count` (over_24h) | over **24 hr** (delayed) |
+| `completed_30d` | count of `tenant_tickler` rows where `event = "Move-in"` and `move_in_date` (fallback `occurred_date`) falls within the last 30 days |
+| Recent move-ins list | same rows, mapped to tenant / unit (or property) / date, newest first |
 
 ---
 
@@ -117,10 +111,10 @@ Predicates per unit:
 
 | KPI | Delta formula | Direction |
 |---|---|---|
-| Lease Renewals | `renewal_rate − prior_renewal_rate` (percentage points) | up = good |
+| Lease Renewals | count of renewals per month (sparkline of `last_lease_renewal` buckets) | up = good |
 | Delinquency | `(total_amount − prior_total_amount) / prior_total_amount × 100` | down = good |
 | Unit Turns | sparkline only (no point-in-time delta) | flagged when avg > 14 days |
-| Move-Ins | sparkline only | flagged when `rushed_count ≥ 2` |
+| Move-Ins | count only (last 30 days) | no flag |
 
 ---
 

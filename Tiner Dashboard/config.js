@@ -34,8 +34,6 @@ window.TINER_CONFIG = {
   // Thresholds used by the UI (also used by the data hygiene flags).
   thresholds: {
     unitTurnDaysTarget: 14,       // turns over this are flagged red
-    moveInRushedMinutes: 5,       // under this = suspected click-through
-    moveInSlowHours: 24,          // over this = delayed
     delinquencyBabyBalance: 200,  // under = "baby balance"
     delinquencyLargeBalance: 1000,// over = "large balance"
   },

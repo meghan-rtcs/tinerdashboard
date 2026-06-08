@@ -120,9 +120,8 @@ The dashboard maps each section to an AppFolio Reports API endpoint. See
 | Lease Renewals        | `lease_expirations`, `renewal_offers` | Priority KPI |
 | Delinquencies         | `delinquency`            | Aging buckets + balance ranges |
 | Unit Turns            | `work_orders`            | Filtered to `category = "Unit Turn"` |
-| Move-Ins              | `tenant_directory`       | Reads `move_in_started_at` / `move_in_completed_at` |
+| Move-Ins              | `tenant_tickler`         | Count of `event = "Move-in"` in the last 30 days |
 | Vacancy               | `unit_vacancy`, `unit_directory` | |
-| Applications          | `rental_applications`    | |
 | Properties gained/lost| `property_directory`     | Reads `onboarded_at` / `offboarded_at` |
 
 ### Field-name customization

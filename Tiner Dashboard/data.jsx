@@ -9,7 +9,7 @@
  *     portfolios:  Portfolio[],         // dropdown options
  *     months:      string[],            // 12 rolling month labels for trend charts
  *     snapshot: {                       // today's KPI snapshot for the selected portfolio
- *       delinquency, vacancy, renewals, turns, moveins, applications, properties
+ *       delinquency, vacancy, renewals, turns, moveins, properties
  *     },
  *     trend: {                          // 12-month history per priority KPI
  *       renewals, delinquency, turns, moveins, vacancy
@@ -42,7 +42,7 @@ function makeEmptyTrend(n) {
     renewals:    { renewed: z() },
     delinquency: { total: z(), d0_30: z(), d30_60: z(), d60_90: z(), d90: z(), baby: z() },
     turns:       { avg_days: z(), completed: z(), over_14: z() },
-    moveins:     { avg_minutes: z(), completed: z(), rushed: z() },
+    moveins:     { completed: z() },
     vacancy:     { occupancy: z(), unrented: z() },
     renewal_history_months: 0,
   };
@@ -63,7 +63,6 @@ const EMPTY_SNAPSHOT = {
     avg_days_vacant: 0, posted_to_website: 0,
     vacant_units: 0, rented_vacant: 0, excluded_units: 0, excluded_properties: 0,
   },
-  applications: { total: 0, approved: 0, pending: 0, denied: 0 },
   renewals: {
     offered: 0, expiring: 0, renewed: 0, did_not_renew: 0,
     notice_given: 0, outstanding: 0, mtm_leases: 0,
@@ -74,10 +73,7 @@ const EMPTY_SNAPSHOT = {
     completed_30d: 0, avg_days_completed_30d: 0,
     over_14_count: 0, over_14_pct_completed: 0,
   },
-  moveins: {
-    completed_30d: 0, avg_minutes: 0, rushed_count: 0, slow_count: 0,
-    under_2h: 0, between_2_24h: 0, over_24h: 0,
-  },
+  moveins: { completed_30d: 0 },
   properties: { gained: 0, lost: 0, ytd_start: '', ytd_end: '' },
 };
 

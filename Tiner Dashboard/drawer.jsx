@@ -156,44 +156,25 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
   }
 
   if (kind === 'moveins') {
-    if (data.moveins?.coming_soon) {
-      title = 'Move-Ins';
-      sub = 'Coming soon from Aptly API';
-      body = emptyState('Move-in workflow timestamps live in Aptly. This panel will populate once the Aptly integration is connected.');
-    } else {
     const drillRows = filterByPortfolio(rows.moveIns);
     title = 'Move-Ins — last 30 days';
-    sub = `${drillRows.length} completed · ${drillRows.filter(r => r.minutes < 5).length} suspected click-through · ${drillRows.filter(r => r.minutes > 24*60).length} delayed > 24h`;
-    body = (
+    sub = `${drillRows.length} completed`;
+    body = drillRows.length === 0 ? emptyState('No move-ins in the last 30 days.') : (
       <table className="dt-table">
         <thead>
-          <tr><th>Tenant</th><th>Unit · Portfolio</th><th>Date</th><th>Start → End</th><th className="num">Duration</th><th>Status</th></tr>
+          <tr><th>Tenant</th><th>Unit · Portfolio</th><th>Date</th></tr>
         </thead>
         <tbody>
           {drillRows.map(r => (
             <tr key={r.id}>
               <td><strong>{r.tenant}</strong></td>
               <td>{r.unit}<div style={{ fontSize: 11, color: 'var(--text-faint)' }}>{portfolioName(r.portfolio)}</div></td>
-              <td>{r.date}</td>
-              <td style={{ fontSize: 12 }}>{r.start} → {r.end}</td>
-              <td className="num">{fmt.duration(r.minutes)}</td>
-              <td><span className={`badge ${
-                r.tone === 'good' ? 'approved' :
-                r.tone === 'warn' ? 'partial' :
-                r.tone === 'fast' ? 'past' : 'denied'
-              }`}>{r.status}</span></td>
+              <td style={{ fontFamily: 'JetBrains Mono, monospace' }}>{r.date}</td>
             </tr>
           ))}
         </tbody>
       </table>
     );
-    }
-  }
-
-  if (kind === 'applications') {
-    title = 'Applications';
-    sub = 'Coming soon from Aptly API';
-    body = emptyState('Application pipeline data will flow in from the Aptly API once that integration is connected.');
   }
 
   if (kind === 'renewals' || kind === 'renewals_outstanding' || kind === 'renewals_expiring' || kind === 'renewals_notice') {

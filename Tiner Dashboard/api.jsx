@@ -501,34 +501,42 @@ function transformUnitTurnRows(raw, propertyPortfolioIdx) {
     });
 }
 
-// Move-ins: completed_30d comes from tenant_tickler (event=Move-in within the
-// last 30 days). All Aptly-driven timing metrics (avg_minutes, rushed, slow,
-// between_2_24h) are placeholders until Aptly is wired in.
+// Move-ins come from AppFolio's tenant_tickler (event = Move-in). We report a
+// straight count of move-ins completed in the last 30 days.
+const isMoveInEvent = (t) => /^move.?in$/i.test(t.event || '');
+const isWithinLast30 = (t, today, cutoff30) => {
+  const d = t.move_in_date || t.occurred_date;
+  if (!d) return false;
+  const dt = new Date(d);
+  return dt >= cutoff30 && dt <= today;
+};
+
 function transformMoveIns(ticklerRaw) {
   const today = new Date();
   const cutoff30 = new Date(today); cutoff30.setDate(cutoff30.getDate() - 30);
-  const rows = (ticklerRaw?.results || []).filter(t => /^move.?in$/i.test(t.event || ''));
-  const completed30d = rows.filter(t => {
-    const d = t.move_in_date || t.occurred_date;
-    if (!d) return false;
-    const dt = new Date(d);
-    return dt >= cutoff30 && dt <= today;
-  }).length;
-  return {
-    completed_30d: completed30d,
-    avg_minutes: null, rushed_count: null, slow_count: null,
-    under_2h: null, between_2_24h: null, over_24h: null,
-    coming_soon: true,
-  };
+  const completed30d = (ticklerRaw?.results || [])
+    .filter(isMoveInEvent)
+    .filter(t => isWithinLast30(t, today, cutoff30))
+    .length;
+  return { completed_30d: completed30d };
 }
 
-function transformMoveInRows(/* raw */) {
-  return [];
-}
-
-// Applications data will come from Aptly's API, not AppFolio.
-function transformApplications(/* raw */) {
-  return { total: 0, approved: 0, pending: 0, denied: 0, coming_soon: true };
+// Detailed list of recent move-ins (last 30 days) from tenant_tickler, for the
+// drill-down drawer. Real AppFolio data.
+function transformMoveInRows(ticklerRaw, propertyPortfolioIdx) {
+  const today = new Date();
+  const cutoff30 = new Date(today); cutoff30.setDate(cutoff30.getDate() - 30);
+  return (ticklerRaw?.results || [])
+    .filter(isMoveInEvent)
+    .filter(t => isWithinLast30(t, today, cutoff30))
+    .map((t, i) => ({
+      id: t.occupancy_id || t.tenant_id || i,
+      tenant: t.tenant || '—',
+      unit: t.unit || t.property_name || t.property || '—',
+      portfolio: propertyPortfolioIdx?.get(t.property_id) || 'ungrouped',
+      date: t.move_in_date || t.occurred_date || '—',
+    }))
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 }
 
 // "Gained" = properties recently onboarded (management_start_date within
@@ -756,7 +764,7 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
         x.days > cfg.thresholds.unitTurnDaysTarget
       ).length),
     },
-    moveins: { avg_minutes: Array(N).fill(0), completed: Array(N).fill(0), rushed: Array(N).fill(0) },
+    moveins: { completed: Array(N).fill(0) },
     vacancy: {
       occupancy: mVac.map(s => {
         const rows = filt(s);
@@ -866,14 +874,13 @@ function computeViewForPortfolio(envelope, portfolioId) {
       renewals:     transformRenewals(fLeases, fOffers, fTickler),
       turns:        transformUnitTurns(fTurns),
       moveins:      transformMoveIns(fTickler),
-      applications: transformApplications(),
       properties:   transformProperties(fProps, range.from, range.to),
     },
     rows: {
       delinquentTenants: transformDelinquentRows(fDelinq, propertyPortfolioIdx),
       vacantUnits:       transformVacantRows(fVac, propertyPortfolioIdx),
       unitTurns:         transformUnitTurnRows(fTurns, propertyPortfolioIdx),
-      moveIns:           transformMoveInRows(),
+      moveIns:           transformMoveInRows(fTickler, propertyPortfolioIdx),
       renewalsExpiring:  transformRenewalsExpiringRows(fLeases, propertyPortfolioIdx),
       renewalsNotice:    transformRenewalsNoticeRows(fLeases, propertyPortfolioIdx),
       propertiesGained:  transformPropertyRows(fProps, 'gained', range.from, range.to),
