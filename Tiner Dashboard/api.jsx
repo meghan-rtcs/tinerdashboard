@@ -666,33 +666,25 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
   const mTurnD   = pickMonthly(history.unit_turn_detail || [], N);
   const mWO      = pickMonthly(history.work_orders   || [], N);
 
-  // Renewals trend — built differently from the others. AppFolio ignores
-  // BOTH `as_of_date` AND `from_date`/`to_date` on the renewal_offers report,
-  // so monthly snapshots and monthly API calls both return the same data.
-  // But every offer row carries its own `renewal_sent_date` and current
-  // `status`, so we can bucket the LATEST snapshot's offers by sent-date
-  // into rolling months — that gives a real "how did each month's cohort
-  // perform?" trend without needing any historical query support.
-  const latestOffersSnap = (history.renewal_offers || []).slice().reverse().find(Boolean);
-  const allOffers = latestOffersSnap
-    ? dedupeRenewalOffers((latestOffersSnap.results || []).filter(matches))
-    : [];
+  // Renewals trend — counts come from the lease_expirations report's
+  // `last_lease_renewal` field (the actual effective date of each lease's most
+  // recent renewal). This client doesn't always send a renewal offer letter,
+  // so offer-based counts undercount real renewals — last_lease_renewal is the
+  // reliable source. We bucket each renewed lease into the month of its
+  // last_lease_renewal date.
+  const latestLeaseSnap = (history.lease_expirations || []).slice().reverse().find(Boolean);
+  const leaseRows = latestLeaseSnap ? (latestLeaseSnap.results || []).filter(matches) : [];
+  // Dedupe by lease so each lease counts once.
+  const seenLease = new Set();
+  const renewedLeases = [];
+  for (const l of leaseRows) {
+    if (!l.last_lease_renewal) continue;
+    const key = l.occupancy_id || `${l.tenant_id || ''}|${l.unit_id || ''}|${l.last_lease_renewal}`;
+    if (seenLease.has(key)) continue;
+    seenLease.add(key);
+    renewedLeases.push(l);
+  }
 
-  // How many distinct months across all reports have any real snapshot data?
-  // AppFolio doesn't expose historical point-in-time data for delinquency,
-  // vacancy, etc — those trends can only be built from our own daily
-  // snapshots. The UI hides trend charts until we've accumulated at least
-  // 2 months of history. Renewals always count as full history when we have
-  // any offers (since we synthesize per-month buckets from sent_date).
-  const allBuckets = [mDelinq, mVac, mTickler, mTurnD, mWO];
-  const monthsWithData = new Set();
-  allBuckets.forEach(buckets => buckets.forEach((b, idx) => { if (b) monthsWithData.add(idx); }));
-  if (allOffers.length) for (let i = 0; i < N; i++) monthsWithData.add(i);
-  const historyMonths = monthsWithData.size;
-
-  const filt = (snap) => snap ? (snap.results || []).filter(matches) : null;
-
-  // Bucket offers by the YYYY-MM of their renewal_sent_date.
   const pad = (n) => String(n).padStart(2, '0');
   const now = new Date();
   const monthKeys = [];
@@ -700,24 +692,26 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
     monthKeys.push(`${d.getFullYear()}-${pad(d.getMonth() + 1)}`);
   }
-  const renSeries = monthKeys.map((mk, idx) => {
-    const inMonth = allOffers.filter(o => (o.renewal_sent_date || '').startsWith(mk));
-    const renewed = inMonth.filter(o => /^renewed$/i.test(o.status || '')).length;
-    const dnr     = inMonth.filter(o => /did\s*not\s*renew/i.test(o.status || '')).length;
-    const pending = inMonth.filter(o => /pending/i.test(o.status || '')).length;
-    const offered = inMonth.length;
-    // Notice given — prefer tenant_tickler for the same month when present,
-    // otherwise fall back to the DNR count for that cohort.
-    const ticklerSnap = mTickler[idx];
-    const ticklerRows = ticklerSnap ? (ticklerSnap.results || []).filter(matches) : null;
-    const noticeCount = ticklerRows
-      ? ticklerRows.filter(t => /^notice$/i.test(t.event || '')).length
-      : dnr;
-    return {
-      expiring: offered, renewed, notice: noticeCount, outstanding: pending,
-      rate: offered ? (renewed / offered) * 100 : 0,
-    };
-  });
+  const renSeries = monthKeys.map((mk) => ({
+    renewed: renewedLeases.filter(l => (l.last_lease_renewal || '').startsWith(mk)).length,
+  }));
+
+  // How many distinct months across all reports have any real snapshot data?
+  // AppFolio doesn't expose historical point-in-time data for delinquency,
+  // vacancy, etc — those trends can only be built from our own daily
+  // snapshots. The UI hides those trend charts until we've accumulated at
+  // least 2 months of history. Renewals are gated separately (see below)
+  // since they come from a single snapshot's last_lease_renewal dates, not
+  // from accumulated daily history.
+  const allBuckets = [mDelinq, mVac, mTickler, mTurnD, mWO];
+  const monthsWithData = new Set();
+  allBuckets.forEach(buckets => buckets.forEach((b, idx) => { if (b) monthsWithData.add(idx); }));
+  const historyMonths = monthsWithData.size;
+  // Renewals have their own gate: show the per-month chart once at least 2
+  // distinct months actually saw a renewal.
+  const renewalHistoryMonths = renSeries.filter(r => r.renewed > 0).length;
+
+  const filt = (snap) => snap ? (snap.results || []).filter(matches) : null;
 
   // Unit turns trend — prefer unit_turn_detail snapshots when present, fall
   // back to legacy work_orders rows for older history.
@@ -738,11 +732,7 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
 
   return {
     renewals: {
-      expiring:    renSeries.map(r => r.expiring),
       renewed:     renSeries.map(r => r.renewed),
-      notice:      renSeries.map(r => r.notice),
-      outstanding: renSeries.map(r => r.outstanding),
-      rate:        renSeries.map(r => r.rate),
     },
     delinquency: {
       total:  mDelinq.map(s => (filt(s) || []).reduce((a, r) => a + Number(r.delinquent_rent || 0), 0)),
@@ -777,6 +767,7 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
       unrented:  mVac.map(s => (filt(s) || []).filter(u => /Unrented/i.test(u.unit_status || '')).length),
     },
     history_months: historyMonths,
+    renewal_history_months: renewalHistoryMonths,
   };
 }
 

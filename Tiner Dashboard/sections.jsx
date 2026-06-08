@@ -72,14 +72,9 @@ function TopStrip({ data, trend, onDrill }) {
   // If we don't have a real prior rate (no prior window fetched), fall back
   // to last month's trend snapshot rather than faking a 0% change. Only do
   // this fallback once we actually have ≥2 months of trend history.
-  const priorRate = (r.prior_renewal_rate != null)
-    ? r.prior_renewal_rate
-    : (trend.history_months >= 2 && trend.renewals.rate && trend.renewals.rate.length >= 2
-        ? trend.renewals.rate[trend.renewals.rate.length - 2]
-        : null);
-  const renewalDelta = (priorRate != null && priorRate > 0)
-    ? r.renewal_rate - priorRate
-    : null;
+  const renewedSeries = trend.renewals.renewed || [];
+  const totalRenewed = renewedSeries.reduce((a, b) => a + b, 0);
+  const hasRenewalTrend = (trend.renewal_history_months || 0) >= 2;
   // Hide sparklines until we have real history — otherwise they're a
   // mostly-flat line at zero with a single endpoint, which reads as
   // "everything dropped off a cliff" instead of "we just don't know yet".
@@ -92,12 +87,10 @@ function TopStrip({ data, trend, onDrill }) {
     <div className="stats-strip">
       <StatCard
         label="Lease Renewals"
-        value={`${r.renewal_rate.toFixed(1)}%`}
-        sub={`${r.renewed} renewed · ${r.outstanding} outstanding`}
-        deltaPct={renewalDelta}
-        deltaInverted={false}
+        value={`${totalRenewed}`}
+        sub={`renewed · last ${renewedSeries.length} mo`}
         accentColor={C.good}
-        sparkData={hasTrend ? trend.renewals.rate : null}
+        sparkData={hasRenewalTrend ? renewedSeries : null}
         sparkColor={C.good}
         onClick={() => onDrill('renewals')}
         icon={Icon.key({ style: { color: C.good } })}
@@ -146,10 +139,9 @@ function TopStrip({ data, trend, onDrill }) {
 function RenewalsSection({ data, trend, months, onDrill }) {
   const r = data.renewals;
 
-  const renewedSeries = trend.renewals.renewed;
-  const noticeSeries = trend.renewals.notice;
-  const outstandingSeries = trend.renewals.outstanding;
-  const rateSeries = trend.renewals.rate;
+  const renewedSeries = trend.renewals.renewed || [];
+  const totalRenewed = renewedSeries.reduce((a, b) => a + b, 0);
+  const renewalHistoryMonths = trend.renewal_history_months || 0;
 
   return (
     <SectionCard
@@ -159,44 +151,26 @@ function RenewalsSection({ data, trend, months, onDrill }) {
       onExpand={() => onDrill('renewals')}
     >
       <div className="kpi-strap">
-        <span className="big good">{r.renewal_rate.toFixed(1)}%</span>
-        <span className="lbl">Renewal rate · {r.renewed} renewed of {r.offered} offered</span>
+        <span className="big good">{totalRenewed}</span>
+        <span className="lbl">renewed · last {renewedSeries.length} months</span>
       </div>
 
-      {trend.history_months >= 2 ? (
+      {renewalHistoryMonths >= 2 ? (
         <>
           <div className="chart-legend" style={{ marginBottom: 8 }}>
-            <span className="lg"><span className="swatch" style={{ background: C.good }}/>Renewed</span>
-            <span className="lg"><span className="swatch" style={{ background: C.warn }}/>Notice given</span>
-            <span className="lg"><span className="swatch" style={{ background: C.red }}/>Outstanding</span>
+            <span className="lg"><span className="swatch" style={{ background: C.good }}/>Renewals per month</span>
           </div>
-          <StackedAreaChart
+          <GroupedBars
             labels={months}
-            height={150}
+            height={170}
             yFormat={(v) => Math.round(v)}
             series={[
               { name: 'Renewed', color: C.good, data: renewedSeries },
-              { name: 'Notice given', color: C.warn, data: noticeSeries },
-              { name: 'Outstanding', color: C.red, data: outstandingSeries },
-            ]}
-          />
-
-          <div className="chart-legend" style={{ margin: '12px 0 8px' }}>
-            <span className="lg"><span className="swatch" style={{ background: C.good }}/>Renewal rate (% of offered)</span>
-          </div>
-          <LineChart
-            labels={months}
-            height={110}
-            yFormat={(v) => v.toFixed(0) + '%'}
-            maxOverride={100}
-            minOverride={0}
-            series={[
-              { name: 'Renewal rate', color: C.good, data: rateSeries, area: true },
             ]}
           />
         </>
       ) : (
-        <TrendPlaceholder historyMonths={trend.history_months} label="Renewals trend" />
+        <TrendPlaceholder historyMonths={renewalHistoryMonths} label="Renewals trend" />
       )}
 
       <div className="minigrid-3" style={{ marginTop: 14 }}>

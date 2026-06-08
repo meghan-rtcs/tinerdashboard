@@ -39,11 +39,12 @@ const RANGES = {
 function makeEmptyTrend(n) {
   const z = () => Array(n).fill(0);
   return {
-    renewals:    { expiring: z(), renewed: z(), notice: z(), outstanding: z(), rate: z() },
+    renewals:    { renewed: z() },
     delinquency: { total: z(), d0_30: z(), d30_60: z(), d60_90: z(), d90: z(), baby: z() },
     turns:       { avg_days: z(), completed: z(), over_14: z() },
     moveins:     { avg_minutes: z(), completed: z(), rushed: z() },
     vacancy:     { occupancy: z(), unrented: z() },
+    renewal_history_months: 0,
   };
 }
 const EMPTY_TREND = makeEmptyTrend(0);
