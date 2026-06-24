@@ -356,6 +356,7 @@ async function getAptlyCards(forceRefresh) {
 }
 
 const app = express();
+app.set('trust proxy', true);  // behind Replit's proxy; needed for real client IP
 
 app.get('/healthz', (_req, res) => res.json({ ok: true }));
 
@@ -414,6 +415,35 @@ function setAuthCookie(res, value, maxAgeSec) {
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
+// In-memory per-IP brute-force throttle for the login endpoint. After
+// MAX_FAILS consecutive failures an IP is locked out with escalating backoff.
+const loginAttempts = new Map();
+const MAX_FAILS = 5;
+const MAX_LOCK_MS = 15 * 60 * 1000;
+
+function loginLockRemaining(ip) {
+  const e = loginAttempts.get(ip);
+  if (!e) return 0;
+  return e.lockUntil > Date.now() ? e.lockUntil - Date.now() : 0;
+}
+function recordLoginFail(ip) {
+  const e = loginAttempts.get(ip) || { fails: 0, lockUntil: 0 };
+  e.fails += 1;
+  if (e.fails >= MAX_FAILS) {
+    const over = e.fails - MAX_FAILS;
+    e.lockUntil = Date.now() + Math.min(MAX_LOCK_MS, 30 * 1000 * Math.pow(2, over));
+  }
+  loginAttempts.set(ip, e);
+}
+function clearLoginFails(ip) { loginAttempts.delete(ip); }
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, e] of loginAttempts) {
+    if ((e.lockUntil || 0) < now) loginAttempts.delete(ip);
+  }
+}, 10 * 60 * 1000).unref();
+
 function loginPage(error) {
   return `<!doctype html>
 <html lang="en"><head>
@@ -446,7 +476,10 @@ function loginPage(error) {
     <div class="sub">Real Estate Services</div>
     <h1>Operations Dashboard</h1>
     <p class="hint">Enter the password to continue.</p>
-    ${error ? '<div class="err">Incorrect password. Please try again.</div>' : ''}
+    ${error === 'locked'
+      ? '<div class="err">Too many attempts. Please wait a minute and try again.</div>'
+      : (error ? '<div class="err">Incorrect password. Please try again.</div>' : '')}
+    <input type="text" name="username" value="tiner" autocomplete="username" hidden readonly/>
     <label for="password">Password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" autofocus required/>
     <button type="submit">Sign in</button>
@@ -457,17 +490,26 @@ function loginPage(error) {
 app.get('/login', (req, res) => {
   if (verifySessionToken(getCookie(req, AUTH_COOKIE))) return res.redirect('/');
   res.set('Cache-Control', 'no-store');
-  res.status(200).type('html').send(loginPage(req.query.error === '1'));
+  const code = req.query.error === 'locked' ? 'locked' : (req.query.error === '1' ? 'bad' : null);
+  res.status(200).type('html').send(loginPage(code));
 });
 
 app.post('/api/login', express.urlencoded({ extended: false }), (req, res) => {
   if (!DASHBOARD_PASSWORD || !SESSION_SECRET) {
     return res.status(503).type('html').send('Login is not configured. Set DASHBOARD_PASSWORD and SESSION_SECRET.');
   }
+  const ip = req.ip || 'unknown';
+  if (loginLockRemaining(ip) > 0) {
+    console.warn(`[auth] login locked for ${ip}`);
+    return res.redirect('/login?error=locked');
+  }
   if (passwordMatches(req.body && req.body.password)) {
+    clearLoginFails(ip);
     setAuthCookie(res, makeSessionToken(), Math.floor(SESSION_TTL_MS / 1000));
     return res.redirect('/');
   }
+  recordLoginFail(ip);
+  console.warn(`[auth] failed login from ${ip}`);
   return res.redirect('/login?error=1');
 });
 
