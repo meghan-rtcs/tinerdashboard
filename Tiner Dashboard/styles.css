@@ -152,6 +152,22 @@ html, body {
   font-weight: 500;
   white-space: nowrap;
 }
+.logout-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface-alt);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.logout-pill:hover { background: var(--maroon, #7a1f2b); color: #fff; border-color: var(--maroon, #7a1f2b); }
 .header-status { white-space: nowrap; }
 .portfolio-pill { white-space: nowrap; flex-shrink: 0; }
 .range-pill .dot { width: 6px; height: 6px; background: var(--text-muted); border-radius: 50%; opacity: 0.6; }

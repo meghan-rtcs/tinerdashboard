@@ -219,6 +219,16 @@ function App() {
             <span className="dot"/>
             {range.label}
           </div>
+          <button
+            className="logout-pill"
+            title="Sign out"
+            onClick={async () => {
+              try { await fetch('/api/logout', { method: 'POST' }); } catch (e) {}
+              window.location.href = '/login';
+            }}
+          >
+            Sign out
+          </button>
         </div>
       </header>
 

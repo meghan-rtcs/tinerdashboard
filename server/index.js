@@ -22,6 +22,16 @@ if (!APPFOLIO_CLIENT_ID || !APPFOLIO_CLIENT_SECRET || !APPFOLIO_SUBDOMAIN) {
 
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 
+// ── Dashboard password gate ──────────────────────────────────────────────
+// The whole dashboard (static files + API) sits behind a single shared
+// password. Auth is a signed, expiring HttpOnly cookie. Secrets:
+//   DASHBOARD_PASSWORD — the login password
+//   SESSION_SECRET     — random key used to sign the session cookie
+const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || '';
+const SESSION_SECRET = process.env.SESSION_SECRET || '';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;  // stay logged in for 30 days
+const AUTH_COOKIE = 'tiner_auth';
+
 // ── Aptly (getaptly.com) Applications board ──────────────────────────────
 // The applications widgets read from a single Aptly board via its core API.
 // Token lives in a Replit Secret (never hardcoded). Board id is taken from
@@ -348,6 +358,135 @@ async function getAptlyCards(forceRefresh) {
 const app = express();
 
 app.get('/healthz', (_req, res) => res.json({ ok: true }));
+
+// ── Auth: login gate over everything below ───────────────────────────────
+function getCookie(req, name) {
+  const header = req.headers.cookie || '';
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) return decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return null;
+}
+
+function signSession(payload) {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
+}
+
+function makeSessionToken() {
+  const exp = String(Date.now() + SESSION_TTL_MS);
+  return `${exp}.${signSession(exp)}`;
+}
+
+function verifySessionToken(token) {
+  if (!token) return false;
+  const dot = token.lastIndexOf('.');
+  if (dot < 0) return false;
+  const payload = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const expected = signSession(payload);
+  if (sig.length !== expected.length) return false;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
+  const exp = parseInt(payload, 10);
+  return Number.isFinite(exp) && exp > Date.now();
+}
+
+function passwordMatches(provided) {
+  if (!DASHBOARD_PASSWORD) return false;
+  const a = Buffer.from(String(provided || ''));
+  const b = Buffer.from(DASHBOARD_PASSWORD);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function setAuthCookie(res, value, maxAgeSec) {
+  const secure = process.env.NODE_ENV === 'production';
+  const parts = [
+    `${AUTH_COOKIE}=${value}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+  ];
+  if (secure) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function loginPage(error) {
+  return `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Tiner Operations Dashboard — Sign in</title>
+<style>
+  :root { --maroon:#7a1f2b; --ink:#1d1d1f; --muted:#6b6b70; --line:#e5e3e0; --bg:#f5f4f2; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+    background:var(--bg); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color:var(--ink); }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:36px 32px;
+    width:100%; max-width:360px; box-shadow:0 10px 40px rgba(0,0,0,.06); }
+  .brand { font-weight:800; letter-spacing:.14em; color:var(--maroon); font-size:22px; }
+  .sub { color:var(--muted); font-size:12px; letter-spacing:.12em; text-transform:uppercase; margin-top:4px; }
+  h1 { font-size:16px; margin:24px 0 4px; }
+  p.hint { color:var(--muted); font-size:13px; margin:0 0 20px; }
+  label { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
+  input { width:100%; padding:11px 12px; border:1px solid var(--line); border-radius:9px; font-size:15px; outline:none; }
+  input:focus { border-color:var(--maroon); box-shadow:0 0 0 3px rgba(122,31,43,.12); }
+  button { width:100%; margin-top:16px; padding:11px 12px; border:0; border-radius:9px; background:var(--maroon);
+    color:#fff; font-size:15px; font-weight:600; cursor:pointer; }
+  button:hover { background:#681a24; }
+  .err { background:#fdecee; color:#9b1c2b; border:1px solid #f6c7cd; border-radius:8px;
+    padding:9px 11px; font-size:13px; margin-bottom:16px; }
+</style></head>
+<body>
+  <form class="card" method="POST" action="/api/login">
+    <div class="brand">TINER</div>
+    <div class="sub">Real Estate Services</div>
+    <h1>Operations Dashboard</h1>
+    <p class="hint">Enter the password to continue.</p>
+    ${error ? '<div class="err">Incorrect password. Please try again.</div>' : ''}
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" autofocus required/>
+    <button type="submit">Sign in</button>
+  </form>
+</body></html>`;
+}
+
+app.get('/login', (req, res) => {
+  if (verifySessionToken(getCookie(req, AUTH_COOKIE))) return res.redirect('/');
+  res.set('Cache-Control', 'no-store');
+  res.status(200).type('html').send(loginPage(req.query.error === '1'));
+});
+
+app.post('/api/login', express.urlencoded({ extended: false }), (req, res) => {
+  if (!DASHBOARD_PASSWORD || !SESSION_SECRET) {
+    return res.status(503).type('html').send('Login is not configured. Set DASHBOARD_PASSWORD and SESSION_SECRET.');
+  }
+  if (passwordMatches(req.body && req.body.password)) {
+    setAuthCookie(res, makeSessionToken(), Math.floor(SESSION_TTL_MS / 1000));
+    return res.redirect('/');
+  }
+  return res.redirect('/login?error=1');
+});
+
+app.post('/api/logout', (req, res) => {
+  setAuthCookie(res, '', 0);
+  res.json({ ok: true });
+});
+
+function requireAuth(req, res, next) {
+  if (!DASHBOARD_PASSWORD || !SESSION_SECRET) {
+    return res.status(503).json({ error: 'Auth not configured: set DASHBOARD_PASSWORD and SESSION_SECRET.' });
+  }
+  if (verifySessionToken(getCookie(req, AUTH_COOKIE))) return next();
+  if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'Unauthorized' });
+  return res.redirect('/login');
+}
+
+// Everything registered below this line requires a valid session.
+app.use(requireAuth);
 
 // Applications board (Aptly). Returns { count, cards }. `?refresh=1` forces a
 // re-fetch, bypassing the 1-hour cache.
