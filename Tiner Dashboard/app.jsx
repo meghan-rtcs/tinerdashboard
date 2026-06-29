@@ -284,6 +284,11 @@ function App() {
               <div className="span-2">
                 <ApplicationsSection/>
               </div>
+
+              {/* All Properties — master address lookup (ignores portfolio filter) */}
+              <div className="span-2">
+                <AddressesSection properties={envelope.raw?.properties?.results || []}/>
+              </div>
             </div>
           </React.Fragment>
         )}
