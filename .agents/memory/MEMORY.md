@@ -1,1 +1,2 @@
 - [AppFolio renewals tracking](appfolio-renewals.md) — track renewals from lease_expirations.last_lease_renewal, NOT renewal_offers (which ignores all date params); gate renewals chart on its own month count.
+- [Property count integrity](property-counts.md) — gained/lost are property counts over overlapping rolling windows, never net to totals; active-only guard (isActiveProperty) is the single property join filter.

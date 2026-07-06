@@ -79,7 +79,7 @@ const EMPTY_SNAPSHOT = {
   },
   workOrders: { total: 0, total_unit_turns: 0, by_status: [] },
   moveins: { completed_30d: 0 },
-  properties: { gained: 0, lost: 0, ytd_start: '', ytd_end: '' },
+  properties: { gained: 0, lost: 0, total_properties: 0, total_units: 0, gained_window: null, lost_window: null },
 };
 
 const EMPTY_ROWS = {

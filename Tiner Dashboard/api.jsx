@@ -172,8 +172,24 @@ function rollingMonths(n) {
 const PORTFOLIO_KEY = (r) => String(r.portfolio_id || r.portfolio || 'ungrouped');
 const PORTFOLIO_LABEL = (r) => r.portfolio || 'Unassigned';
 
+// Active-only guard. AppFolio returns active properties by default, but we never
+// want a hidden / closed / inactive property (or its units) to leak into any
+// card, drill-down, or the address list. This is the single source of truth for
+// "is this property visible" — used by every property join.
+const HIDDEN_VISIBILITY = /^(inactive|hidden|closed|archived|deleted)$/i;
+const isActiveProperty = (p) => !HIDDEN_VISIBILITY.test(String(p?.visibility || '').trim());
+const activeProperties = (raw) => (raw?.results || []).filter(isActiveProperty);
+// Set of property_ids that must be excluded everywhere because they are hidden.
+function buildHiddenPropertyIdSet(propertiesRaw) {
+  const hidden = new Set();
+  for (const p of (propertiesRaw?.results || [])) {
+    if (!isActiveProperty(p)) hidden.add(p.property_id);
+  }
+  return hidden;
+}
+
 function transformPortfolios(raw) {
-  const rows = (raw?.results || []).filter(p => p.visibility !== 'Inactive');
+  const rows = activeProperties(raw);
   const byGroup = new Map();
   for (const r of rows) {
     const id = PORTFOLIO_KEY(r);
@@ -191,7 +207,7 @@ function transformPortfolios(raw) {
 // via property_id → property_directory.
 function buildPropertyPortfolioIndex(propertiesRaw) {
   const idx = new Map();
-  for (const p of (propertiesRaw?.results || [])) {
+  for (const p of activeProperties(propertiesRaw)) {  // active-only: never index a hidden property
     idx.set(p.property_id, PORTFOLIO_KEY(p));
   }
   return idx;
@@ -699,20 +715,22 @@ function propertyWindows() {
 }
 
 function transformProperties(raw /* rangeStart, rangeEnd unused */) {
-  const rows = raw?.results || [];
+  const rows = activeProperties(raw);  // active-only, so counts reconcile with the totals
   const w = propertyWindows();
   const inGained = (d) => d && d >= w.gainedFrom && d <= w.gainedTo;
   const inLost   = (d) => d && d >= w.lostFrom   && d <= w.lostTo;
   return {
     gained: rows.filter(p => inGained(p.management_start_date)).length,
     lost:   rows.filter(p => inLost(p.management_end_date)).length,
+    total_properties: rows.length,
+    total_units: rows.reduce((s, p) => s + (Number(p.units) || 0), 0),
     gained_window: { from: w.gainedFrom, to: w.gainedTo },
     lost_window:   { from: w.lostFrom,   to: w.lostTo },
   };
 }
 
 function transformPropertyRows(raw, kind /* rangeStart, rangeEnd unused */) {
-  const rows = raw?.results || [];
+  const rows = activeProperties(raw);  // active-only: drill-downs never list a hidden property
   const w = propertyWindows();
   const inGained = (d) => d && d >= w.gainedFrom && d <= w.gainedTo;
   const inLost   = (d) => d && d >= w.lostFrom   && d <= w.lostTo;
@@ -991,8 +1009,15 @@ function computeViewForPortfolio(envelope, portfolioId) {
       rows:     window.TINER_DATA.EMPTY_ROWS,
     };
   }
-  const matches = (r) => portfolioId === 'all'
-    || (propertyPortfolioIdx.get(r.property_id) || 'ungrouped') === portfolioId;
+  // Any row belonging to a hidden property is dropped before portfolio matching,
+  // so a non-active property can never leak into delinquency, vacancy, renewals,
+  // turns, work orders, or move-ins (rows or their KPI totals).
+  const hiddenPropertyIds = buildHiddenPropertyIdSet(raw.properties);
+  const matches = (r) => {
+    if (hiddenPropertyIds.has(r.property_id)) return false;
+    return portfolioId === 'all'
+      || (propertyPortfolioIdx.get(r.property_id) || 'ungrouped') === portfolioId;
+  };
   const filterResults = (raw) => ({ results: (raw?.results || []).filter(matches) });
 
   const fDelinq  = filterResults(raw.delinquency);
@@ -1004,11 +1029,13 @@ function computeViewForPortfolio(envelope, portfolioId) {
   const fTurns   = filterResults(raw.unitTurns);
   const fWorkOrders = filterResults(raw.workOrders);
 
-  // Properties: filter by PORTFOLIO_KEY since they don't have property_id.
+  // Properties: active-only, then filter by PORTFOLIO_KEY since they don't have
+  // a property_id join. activeProperties() drops any hidden property up front.
+  const activeProps = activeProperties(raw.properties);
   const fProps = {
     results: portfolioId === 'all'
-      ? (raw.properties?.results || [])
-      : (raw.properties?.results || []).filter(p => PORTFOLIO_KEY(p) === portfolioId),
+      ? activeProps
+      : activeProps.filter(p => PORTFOLIO_KEY(p) === portfolioId),
   };
 
   return {
@@ -1045,4 +1072,6 @@ window.TINER_API = {
   loadDashboardTrends,
   computeViewForPortfolio,
   computeTrendForPortfolio,
+  isActiveProperty,
+  activeProperties,
 };

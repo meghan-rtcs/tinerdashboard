@@ -289,7 +289,7 @@ function App() {
 
               {/* All Properties — master address lookup (ignores portfolio filter) */}
               <div className="span-2">
-                <AddressesSection properties={envelope.raw?.properties?.results || []}/>
+                <AddressesSection properties={window.TINER_API.activeProperties(envelope.raw?.properties)}/>
               </div>
             </div>
           </React.Fragment>

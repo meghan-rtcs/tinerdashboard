@@ -604,20 +604,45 @@ function VacancySection({ data, trend, months, onDrill }) {
 // ================ Properties ================
 function PropertiesSection({ data, onDrill }) {
   const p = data.properties;
-  const total = data.vacancy.total_units;
+  const totalUnits = data.vacancy.total_units;
+  const totalProps = p.total_properties || 0;
   const gainedMeta = p.gained_window
-    ? `Onboarded in the last 90 days (since ${p.gained_window.from})`
+    ? `${p.gained_window.from} → ${p.gained_window.to} (last 90 days)`
     : 'Recently onboarded';
   const lostMeta = p.lost_window
-    ? `Offboarding ${p.lost_window.from} → ${p.lost_window.to}`
+    ? `${p.lost_window.from} → ${p.lost_window.to} (−30 to +60 days)`
     : 'Recently or upcoming offboard';
   return (
     <SectionCard title="Properties" accent={C.neutral}>
+      {/* Point-in-time totals — the reconcilable base. Properties (count) and
+          units are shown on separate rows so the two bases never get mixed. */}
+      <div className="prop-row">
+        <div className="info">
+          <div className="icon-circle" style={{ background: 'var(--tiner-red-soft)', color: 'var(--tiner-red-dark)' }}>{Icon.building()}</div>
+          <div>
+            <div className="lbl">Properties Managed</div>
+            <div className="meta">Active properties, right now</div>
+          </div>
+        </div>
+        <div className="v">{fmt.num(totalProps)}</div>
+      </div>
+      <div className="prop-row">
+        <div className="info">
+          <div className="icon-circle" style={{ background: 'var(--tiner-red-soft)', color: 'var(--tiner-red-dark)' }}>{Icon.building()}</div>
+          <div>
+            <div className="lbl">Total Units Managed</div>
+            <div className="meta">Units across those properties</div>
+          </div>
+        </div>
+        <div className="v">{fmt.num(totalUnits)}</div>
+      </div>
+
+      <SubheadRow name="Recent movement (properties)"/>
       <div className="prop-row" style={{ cursor: 'pointer' }} onClick={() => onDrill && onDrill('properties_gained')}>
         <div className="info">
           <div className="icon-circle gain">{Icon.arrowUp()}</div>
           <div>
-            <div className="lbl">Gained Properties</div>
+            <div className="lbl">Gained</div>
             <div className="meta">{gainedMeta}</div>
           </div>
         </div>
@@ -627,21 +652,18 @@ function PropertiesSection({ data, onDrill }) {
         <div className="info">
           <div className="icon-circle loss">{Icon.arrowDown()}</div>
           <div>
-            <div className="lbl">Lost Properties</div>
+            <div className="lbl">Lost</div>
             <div className="meta">{lostMeta}</div>
           </div>
         </div>
         <div className="v" style={{ color: C.red }}>−{p.lost}</div>
       </div>
-      <div className="prop-row">
-        <div className="info">
-          <div className="icon-circle" style={{ background: 'var(--tiner-red-soft)', color: 'var(--tiner-red-dark)' }}>{Icon.building()}</div>
-          <div>
-            <div className="lbl">Total Units Managed</div>
-            <div className="meta">Across active portfolios</div>
-          </div>
-        </div>
-        <div className="v">{fmt.num(total)}</div>
+
+      <div className="callout" style={{ marginTop: 12 }}>
+        Gained and Lost count <strong>properties</strong> over independent rolling
+        windows (Gained looks back 90 days; Lost spans 30 days back to 60 days
+        ahead), so they overlap and <strong>do not add up to</strong> the totals
+        above — read them as churn signals, not a net change.
       </div>
     </SectionCard>
   );
