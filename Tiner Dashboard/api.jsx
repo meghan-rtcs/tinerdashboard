@@ -539,6 +539,46 @@ function transformUnitTurnRows(raw, propertyPortfolioIdx) {
     });
 }
 
+// Work Orders — open maintenance / internal work orders grouped by status.
+// Unit-turn work orders are counted separately (they have their own card and
+// their own unit_turn_detail pipeline), so we exclude them from the status
+// breakdown here to avoid double-counting.
+function transformWorkOrders(raw) {
+  const rows = raw?.results || [];
+  const nonTurn = rows.filter(w => !isUnitTurn(w));
+  const counts = {};
+  for (const w of nonTurn) {
+    const s = (w.status || 'Unknown').trim() || 'Unknown';
+    counts[s] = (counts[s] || 0) + 1;
+  }
+  const by_status = Object.entries(counts)
+    .map(([status, count]) => ({ status, count }))
+    .sort((a, b) => b.count - a.count);
+  return {
+    total: nonTurn.length,
+    total_unit_turns: rows.length - nonTurn.length,
+    by_status,
+  };
+}
+
+function transformWorkOrderRows(raw, propertyPortfolioIdx) {
+  return (raw?.results || [])
+    .filter(w => !isUnitTurn(w))
+    .map((w, i) => ({
+      id: w.work_order_id || i,
+      status: (w.status || 'Unknown').trim() || 'Unknown',
+      type: w.work_order_type || '—',
+      property: w.property_name || w.property || '—',
+      unit: w.unit_name || w.unit_address || w.property_address || '—',
+      portfolio: propertyPortfolioIdx?.get(w.property_id) || 'ungrouped',
+      vendor: w.vendor || '—',
+      priority: w.priority || '—',
+      number: w.work_order_number || '—',
+      created: w.created_at || '—',
+      description: w.job_description || '',
+    }));
+}
+
 // Move-ins come from AppFolio's tenant_tickler (event = Move-in). We report a
 // straight count of move-ins completed in the last 30 days.
 const isMoveInEvent = (t) => /^move.?in$/i.test(t.event || '');
@@ -846,6 +886,7 @@ async function loadDashboard(rangeKey) {
     renewalOff:   fetchReport(ENDPOINTS.renewal_offers, renewalParams),
     tickler:      fetchReport(ENDPOINTS.tenant_tickler, {}),
     unitTurns:    fetchReport(ENDPOINTS.unit_turn_detail, {}),
+    workOrders:   fetchReport(ENDPOINTS.work_orders, {}),
     properties:   fetchReport(ENDPOINTS.property_directory, {}),
   });
 
@@ -897,6 +938,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
   const fOffers  = filterResults(raw.renewalOff);
   const fTickler = filterResults(raw.tickler);
   const fTurns   = filterResults(raw.unitTurns);
+  const fWorkOrders = filterResults(raw.workOrders);
 
   // Properties: filter by PORTFOLIO_KEY since they don't have property_id.
   const fProps = {
@@ -911,6 +953,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
       vacancy:      transformVacancy(fVac, fUnits, propertyPortfolioIdx),
       renewals:     transformRenewals(fLeases, fOffers, fTickler),
       turns:        transformUnitTurns(fTurns),
+      workOrders:   transformWorkOrders(fWorkOrders),
       moveins:      transformMoveIns(fTickler),
       properties:   transformProperties(fProps, range.from, range.to),
     },
@@ -918,6 +961,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
       delinquentTenants: transformDelinquentRows(fDelinq, propertyPortfolioIdx),
       vacantUnits:       transformVacantRows(fVac, propertyPortfolioIdx),
       unitTurns:         transformUnitTurnRows(fTurns, propertyPortfolioIdx),
+      workOrders:        transformWorkOrderRows(fWorkOrders, propertyPortfolioIdx),
       moveIns:           transformMoveInRows(fTickler, propertyPortfolioIdx),
       renewalsExpiring:  transformRenewalsExpiringRows(fLeases, propertyPortfolioIdx),
       renewalsNotice:    transformRenewalsNoticeRows(fLeases, propertyPortfolioIdx),

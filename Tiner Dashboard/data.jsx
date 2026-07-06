@@ -73,6 +73,7 @@ const EMPTY_SNAPSHOT = {
     completed_30d: 0, avg_days_completed_30d: 0,
     over_14_count: 0, over_14_pct_completed: 0,
   },
+  workOrders: { total: 0, total_unit_turns: 0, by_status: [] },
   moveins: { completed_30d: 0 },
   properties: { gained: 0, lost: 0, ytd_start: '', ytd_end: '' },
 };
@@ -81,6 +82,7 @@ const EMPTY_ROWS = {
   delinquentTenants: [],
   vacantUnits:       [],
   unitTurns:         [],
+  workOrders:        [],
   moveIns:           [],
   renewalsExpiring:  [],
   renewalsNotice:    [],

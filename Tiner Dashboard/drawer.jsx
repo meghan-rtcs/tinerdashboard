@@ -155,6 +155,39 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
     );
   }
 
+  if (kind === 'work_orders') {
+    let drillRows = filterByPortfolio(rows.workOrders);
+    title = 'Open Work Orders';
+    if (filter && filter.startsWith('status_')) {
+      const status = filter.slice('status_'.length);
+      drillRows = drillRows.filter(w => w.status === status);
+      title = `Work Orders — ${status}`;
+    }
+    sub = `${drillRows.length} ${drillRows.length === 1 ? 'work order' : 'work orders'} · unit turns excluded`;
+    body = drillRows.length === 0 ? emptyState('No work orders in this group.') : (
+      <table className="dt-table">
+        <thead>
+          <tr><th>Work Order</th><th>Unit · Portfolio</th><th>Status</th><th>Type</th><th>Vendor</th><th>Created</th></tr>
+        </thead>
+        <tbody>
+          {drillRows.map(w => (
+            <tr key={w.id}>
+              <td>
+                <strong>{w.number}</strong>
+                {w.description && <div style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 320, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{w.description.replace(/\s+/g, ' ').trim()}</div>}
+              </td>
+              <td>{w.unit}<div style={{ fontSize: 11, color: 'var(--text-faint)' }}>{portfolioName(w.portfolio)}</div></td>
+              <td><span className="badge pending">{w.status}</span></td>
+              <td style={{ fontSize: 12 }}>{w.type}</td>
+              <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{w.vendor}</td>
+              <td style={{ fontFamily: 'JetBrains Mono, monospace' }}>{w.created}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+
   if (kind === 'moveins') {
     const drillRows = filterByPortfolio(rows.moveIns);
     title = 'Move-Ins — last 30 days';

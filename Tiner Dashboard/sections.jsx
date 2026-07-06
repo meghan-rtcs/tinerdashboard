@@ -405,6 +405,50 @@ function MoveInsSection({ data, rows, portfolioId, onDrill }) {
   );
 }
 
+// ================ Work Orders ================
+function WorkOrdersSection({ data, onDrill }) {
+  const w = data.workOrders || { total: 0, total_unit_turns: 0, by_status: [] };
+  const statusTone = (s) => {
+    if (/estimate/i.test(s)) return 'warn';
+    if (/^new/i.test(s)) return 'bad';
+    return '';
+  };
+  return (
+    <SectionCard
+      title="Work Orders"
+      accent={C.warn}
+      onExpand={() => onDrill('work_orders')}
+    >
+      <div className="kpi-strap">
+        <span className="big">{w.total}</span>
+        <span className="lbl">open work orders (excludes unit turns)</span>
+      </div>
+
+      <div className="metric-list" style={{ marginTop: 8 }}>
+        <SubheadRow name="By status"/>
+        {w.by_status.length === 0 && (
+          <div className="empty" style={{ padding: 20, textAlign: 'center', color: 'var(--text-faint)', fontSize: 12 }}>No open work orders in this portfolio.</div>
+        )}
+        {w.by_status.map(s => (
+          <MetricRow
+            key={s.status}
+            name={s.status}
+            glyph={Icon.wrench()}
+            glyphTone={statusTone(s.status)}
+            value={s.count}
+            valueTone={statusTone(s.status)}
+            onClick={() => onDrill('work_orders', `status_${s.status}`)}
+          />
+        ))}
+      </div>
+
+      <div className="callout" style={{ marginTop: 12 }}>
+        <strong>{w.total_unit_turns}</strong> unit-turn work orders are tracked separately in the Unit Turns card and excluded from the counts above.
+      </div>
+    </SectionCard>
+  );
+}
+
 // ================ Vacancy ================
 function VacancySection({ data, trend, months, onDrill }) {
   const v = data.vacancy;
@@ -518,5 +562,5 @@ function PropertiesSection({ data, onDrill }) {
 
 Object.assign(window, {
   TopStrip, RenewalsSection, DelinquencySection, UnitTurnsSection, MoveInsSection,
-  VacancySection, PropertiesSection, C,
+  WorkOrdersSection, VacancySection, PropertiesSection, C,
 });
