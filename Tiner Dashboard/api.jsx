@@ -435,16 +435,27 @@ function transformRenewals(leaseExpRaw, offerRaw, ticklerRaw, priorOfferRaw) {
 // jumps ~12 months into the future, so a given month's "expiring" set and its
 // "renewed" set never line up — the renewals are historical (last_lease_renewal)
 // while the expirations are forward-looking. renewal_offers ignores API date
-// params, so we bucket client-side by the month of previous_lease_end and grade
-// only leases that reached a FINAL decision (Pending is shown but never counted
-// against the rate). Month-to-month continuations count as non-renewals.
-function transformRenewalPct(offerRaw) {
+// params, so we bucket client-side by the month of previous_lease_end and, per
+// the task spec, filter to the selected toolbar period ([range.from, range.to]).
+// Rate = renewed ÷ expiring (all leases that came due that month); month-to-month
+// continuations and undecided offers count as non-renewals. Zero expirations →
+// pct null (shown as n/a, never a divide-by-zero).
+function transformRenewalPct(offerRaw, range) {
   const offers = dedupeRenewalOffers(offerRaw?.results || []);
   const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  // Scope to the selected period at MONTH granularity: leases expire on the last
+  // day of a month, so a same-month "up to today" window (e.g. current_month =
+  // Jul 1–6) would wrongly exclude a Jul 30 expiration. Compare YYYY-MM keys so a
+  // month is included whenever it intersects [range.from, range.to].
+  const fromM = (range?.from || '').slice(0, 7);
+  const toM   = (range?.to   || '').slice(0, 7);
+  const inRange = (key) => (!fromM || key >= fromM) && (!toM || key <= toM);
   const buckets = new Map();
   for (const o of offers) {
-    const key = String(o.previous_lease_end || '').slice(0, 7); // YYYY-MM
+    const pe = String(o.previous_lease_end || '');
+    const key = pe.slice(0, 7); // YYYY-MM
     if (!/^\d{4}-\d{2}$/.test(key)) continue; // undated → can't place on a month
+    if (!inRange(key)) continue;              // outside the selected period
     if (!buckets.has(key)) buckets.set(key, { key, renewed: 0, did_not_renew: 0, mtm: 0, pending: 0 });
     const b = buckets.get(key);
     const s = o.status || '';
@@ -456,19 +467,18 @@ function transformRenewalPct(offerRaw) {
   const months = [...buckets.values()]
     .sort((a, b) => (a.key < b.key ? -1 : 1))
     .map((b) => {
-      const decided = b.renewed + b.did_not_renew + b.mtm;
+      const expiring = b.renewed + b.did_not_renew + b.mtm + b.pending;
       const [y, m] = b.key.split('-');
       return {
         ...b,
-        decided,
-        expiring: decided + b.pending,
-        pct: decided > 0 ? (b.renewed / decided) * 100 : null,
+        expiring,
+        pct: expiring > 0 ? (b.renewed / expiring) * 100 : null,
         label: `${MN[Number(m) - 1]} '${y.slice(2)}`,
       };
     });
   const sum = (f) => months.reduce((a, x) => a + f(x), 0);
   const oRenewed = sum((x) => x.renewed);
-  const oDecided = sum((x) => x.decided);
+  const oExpiring = sum((x) => x.expiring);
   return {
     months,
     overall: {
@@ -476,9 +486,8 @@ function transformRenewalPct(offerRaw) {
       did_not_renew: sum((x) => x.did_not_renew),
       mtm:           sum((x) => x.mtm),
       pending:       sum((x) => x.pending),
-      decided:       oDecided,
-      expiring:      sum((x) => x.expiring),
-      pct:           oDecided > 0 ? (oRenewed / oDecided) * 100 : null,
+      expiring:      oExpiring,
+      pct:           oExpiring > 0 ? (oRenewed / oExpiring) * 100 : null,
     },
   };
 }
@@ -1007,7 +1016,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
       delinquency:  transformDelinquency(fDelinq),
       vacancy:      transformVacancy(fVac, fUnits, propertyPortfolioIdx),
       renewals:     transformRenewals(fLeases, fOffers, fTickler),
-      renewalPct:   transformRenewalPct(fOffers),
+      renewalPct:   transformRenewalPct(fOffers, range),
       turns:        transformUnitTurns(fTurns),
       workOrders:   transformWorkOrders(fWorkOrders),
       moveins:      transformMoveIns(fTickler),

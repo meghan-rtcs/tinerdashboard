@@ -38,10 +38,18 @@ expiring set (forward-looking) and its renewed set (historical
 (future months ~0% renewed, past months ~0 expiring).
 
 **How to apply (rate):**
-- Bucket offers by `previous_lease_end` month; rate = Renewed ÷ decided, where
-  decided = Renewed + Did Not Renew + MTM (MTM counts as a non-renewal).
-- EXCLUDE Pending from the denominator (undecided) and skip undated offers
-  (no `previous_lease_end`) — in practice ~26/64 offers are undated and all
-  Pending offers were undated, so the rate reflects a small dated sample.
-- renewal_offers ignores API date params, so filter client-side by month.
+- Bucket offers by `previous_lease_end` month; rate = Renewed ÷ expiring, where
+  expiring = Renewed + Did Not Renew + MTM + Pending (all that came due that
+  month). MTM and undecided count as non-renewals. expiring===0 → pct null (n/a).
+- Filter client-side to the toolbar-selected period, but at MONTH granularity
+  (compare YYYY-MM keys, not exact days). Leases expire on the last day of a
+  month, so a same-month "up to today" window (current_month = e.g. Jul 1–6)
+  would wrongly drop a Jul 30/31 expiration and leave the card empty by default.
+  renewal_offers ignores API date params, so the fetch returns a wide window and
+  the transform must scope it. The task spec requires "for the selected period."
+- Skip undated offers (no `previous_lease_end`) — in practice ~26/64 offers are
+  undated and all Pending offers were undated, so the rate reflects a small
+  dated sample.
 - Caveat to surface in UI: offer-less (informal) renewals are undercounted.
+- NOTE: code review enforces the literal spec (renewed÷expiring, period-scoped,
+  columns Expiring/Renewed/Rate) — do not substitute a "decided" denominator.
