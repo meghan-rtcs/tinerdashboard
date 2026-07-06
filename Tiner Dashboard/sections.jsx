@@ -197,6 +197,93 @@ function RenewalsSection({ data, trend, months, onDrill }) {
   );
 }
 
+// ================ Lease Renewal Rate ================
+// Grade the renewal % against the 55–75% target band: below = needs attention,
+// on target = green, above = excellent.
+function gradeRenewal(pct) {
+  if (pct == null) return { tone: '', label: 'n/a' };
+  if (pct < 55) return { tone: 'bad', label: 'Needs attention' };
+  if (pct <= 75) return { tone: 'good', label: 'On target' };
+  return { tone: 'good', label: 'Excellent' };
+}
+
+function RenewalRateSection({ data, onDrill }) {
+  const rp = data.renewalPct || {
+    months: [],
+    overall: { renewed: 0, did_not_renew: 0, mtm: 0, pending: 0, decided: 0, expiring: 0, pct: null },
+  };
+  const o = rp.overall;
+  const grade = gradeRenewal(o.pct);
+  const pctText = o.pct == null ? 'n/a' : `${o.pct.toFixed(0)}%`;
+
+  return (
+    <SectionCard
+      title="Lease Renewal Rate"
+      accent={C.good}
+      onExpand={() => onDrill('renewals')}
+    >
+      <div className="kpi-strap">
+        <span className={`big ${grade.tone}`}>{pctText}</span>
+        <span className="lbl">
+          renewed of decided · target 55–75% · <strong className={grade.tone}>{grade.label}</strong>
+        </span>
+      </div>
+
+      <div className="minigrid-3" style={{ marginTop: 6 }}>
+        <div className="minicard">
+          <div className="lbl">Came due</div>
+          <div className="v">{o.expiring}</div>
+          <div className="meta">leases up for renewal</div>
+        </div>
+        <div className="minicard">
+          <div className="lbl" style={{ color: C.good }}>Renewed</div>
+          <div className="v" style={{ color: C.good }}>{o.renewed}</div>
+          <div className="meta">signed a new term</div>
+        </div>
+        <div className="minicard">
+          <div className="lbl" style={{ color: C.red }}>Did not renew</div>
+          <div className="v" style={{ color: C.red }}>{o.did_not_renew}</div>
+          <div className="meta">{o.mtm} month-to-month · {o.pending} pending</div>
+        </div>
+      </div>
+
+      <SubheadRow name="By month — expiring vs renewed"/>
+      {rp.months.length === 0 ? (
+        <div className="empty" style={{ padding: 18, textAlign: 'center', color: 'var(--text-faint)', fontSize: 12 }}>
+          No dated renewal decisions available yet.
+        </div>
+      ) : (
+        <div className="rr-table">
+          <div className="rr-row rr-head">
+            <span>Month</span>
+            <span>Decided</span>
+            <span>Renewed</span>
+            <span>Rate</span>
+          </div>
+          {rp.months.map((m) => {
+            const g = gradeRenewal(m.pct);
+            return (
+              <div key={m.key} className="rr-row">
+                <span>{m.label}</span>
+                <span className="tabular">{m.decided}</span>
+                <span className="tabular">{m.renewed}</span>
+                <span className={`tabular rr-pct ${g.tone}`}>{m.pct == null ? 'n/a' : `${m.pct.toFixed(0)}%`}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="callout" style={{ marginTop: 12 }}>
+        <strong>Rate = signed renewals ÷ leases with a final decision</strong> ({o.pending} pending
+        excluded so undecided leases don't drag the rate down). Month-to-month
+        continuations count as non-renewals. Source: AppFolio renewal tracking —
+        renewals not entered as an offer may be undercounted.
+      </div>
+    </SectionCard>
+  );
+}
+
 // ================ Delinquency (PRIORITY) — baby balances, aging, resolution ================
 function DelinquencySection({ data, trend, months, rows, portfolioId, onDrill }) {
   const d = data.delinquency;
@@ -561,6 +648,6 @@ function PropertiesSection({ data, onDrill }) {
 }
 
 Object.assign(window, {
-  TopStrip, RenewalsSection, DelinquencySection, UnitTurnsSection, MoveInsSection,
+  TopStrip, RenewalsSection, RenewalRateSection, DelinquencySection, UnitTurnsSection, MoveInsSection,
   WorkOrdersSection, VacancySection, PropertiesSection, C,
 });

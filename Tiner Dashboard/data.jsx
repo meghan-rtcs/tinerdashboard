@@ -68,6 +68,10 @@ const EMPTY_SNAPSHOT = {
     notice_given: 0, outstanding: 0, mtm_leases: 0,
     renewal_rate: 0, prior_renewal_rate: null,
   },
+  renewalPct: {
+    months: [],
+    overall: { renewed: 0, did_not_renew: 0, mtm: 0, pending: 0, decided: 0, expiring: 0, pct: null },
+  },
   turns: {
     in_progress: 0,
     completed_30d: 0, avg_days_completed_30d: 0,

@@ -275,6 +275,7 @@ function App() {
               <MoveInsSection data={data} trend={trend} months={months} rows={rows} portfolioId={portfolioId} onDrill={drill}/>
 
               {/* Secondary */}
+              <RenewalRateSection data={data} onDrill={drill}/>
               <WorkOrdersSection data={data} onDrill={drill}/>
               <VacancySection data={data} trend={trend} months={months} onDrill={drill}/>
               <div className="span-2">

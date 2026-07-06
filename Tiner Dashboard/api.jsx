@@ -428,6 +428,61 @@ function transformRenewals(leaseExpRaw, offerRaw, ticklerRaw, priorOfferRaw) {
   };
 }
 
+// Monthly lease-renewal RATE. Source: the renewal_offers report, which is the
+// ONLY report that pairs a dated "came due" event (previous_lease_end) with a
+// renew / did-not-renew OUTCOME per lease, so a real percentage can be built.
+// lease_expirations can't produce a rate: when a lease renews its lease_expires
+// jumps ~12 months into the future, so a given month's "expiring" set and its
+// "renewed" set never line up — the renewals are historical (last_lease_renewal)
+// while the expirations are forward-looking. renewal_offers ignores API date
+// params, so we bucket client-side by the month of previous_lease_end and grade
+// only leases that reached a FINAL decision (Pending is shown but never counted
+// against the rate). Month-to-month continuations count as non-renewals.
+function transformRenewalPct(offerRaw) {
+  const offers = dedupeRenewalOffers(offerRaw?.results || []);
+  const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const buckets = new Map();
+  for (const o of offers) {
+    const key = String(o.previous_lease_end || '').slice(0, 7); // YYYY-MM
+    if (!/^\d{4}-\d{2}$/.test(key)) continue; // undated → can't place on a month
+    if (!buckets.has(key)) buckets.set(key, { key, renewed: 0, did_not_renew: 0, mtm: 0, pending: 0 });
+    const b = buckets.get(key);
+    const s = o.status || '';
+    if (/^renewed$/i.test(s)) b.renewed++;
+    else if (/did\s*not\s*renew/i.test(s)) b.did_not_renew++;
+    else if (/month.to.month/i.test(s)) b.mtm++;
+    else b.pending++; // Pending or anything undecided
+  }
+  const months = [...buckets.values()]
+    .sort((a, b) => (a.key < b.key ? -1 : 1))
+    .map((b) => {
+      const decided = b.renewed + b.did_not_renew + b.mtm;
+      const [y, m] = b.key.split('-');
+      return {
+        ...b,
+        decided,
+        expiring: decided + b.pending,
+        pct: decided > 0 ? (b.renewed / decided) * 100 : null,
+        label: `${MN[Number(m) - 1]} '${y.slice(2)}`,
+      };
+    });
+  const sum = (f) => months.reduce((a, x) => a + f(x), 0);
+  const oRenewed = sum((x) => x.renewed);
+  const oDecided = sum((x) => x.decided);
+  return {
+    months,
+    overall: {
+      renewed:       oRenewed,
+      did_not_renew: sum((x) => x.did_not_renew),
+      mtm:           sum((x) => x.mtm),
+      pending:       sum((x) => x.pending),
+      decided:       oDecided,
+      expiring:      sum((x) => x.expiring),
+      pct:           oDecided > 0 ? (oRenewed / oDecided) * 100 : null,
+    },
+  };
+}
+
 function transformRenewalsExpiringRows(raw, propertyPortfolioIdx) {
   // KPI says "expiring next 30 days" — drill rows must match.
   const today = new Date();
@@ -952,6 +1007,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
       delinquency:  transformDelinquency(fDelinq),
       vacancy:      transformVacancy(fVac, fUnits, propertyPortfolioIdx),
       renewals:     transformRenewals(fLeases, fOffers, fTickler),
+      renewalPct:   transformRenewalPct(fOffers),
       turns:        transformUnitTurns(fTurns),
       workOrders:   transformWorkOrders(fWorkOrders),
       moveins:      transformMoveIns(fTickler),
