@@ -152,7 +152,7 @@ function rollingMonths(n) {
 //                      delinquent_rent, amount_receivable, payment_plan,
 //                      00_to30, 30_to60, 60_to90, 90_plus, not_yet_due,
 //                      in_collections, tenant_status, late, nsf, last_payment,
-//                      delinquent_subsidy_amount
+//                      delinquent_subsidy_amount, move_in
 // unit_vacancy       : unit_id, unit, property_id, unit_status (Vacant-Unrented |
 //                      Notice-Unrented | Vacant-Rented | Notice-Rented),
 //                      rent_ready ("Yes"|"No"), days_vacant, posted_to_website
@@ -202,10 +202,32 @@ function buildPropertyPortfolioIndex(propertiesRaw) {
 // totals so the KPI reflects collectable balances.
 const isPursuingStatus = (r) => /^(current|notice)$/i.test(String(r.tenant_status || '').trim());
 
+// Brand-new move-ins shouldn't count as delinquent: their move-in deposit isn't
+// effectively due until ~3 days after move-in (Meghan sets the due date 3 days
+// out), so a tenant who just moved in would otherwise show as a false
+// delinquency. The delinquency report carries a `move_in` date per row, so we
+// exclude anyone whose move-in was within the last 3 days.
+function moveInGraceCutoffISO() {
+  const d = new Date();
+  d.setDate(d.getDate() - 3);
+  return d.toISOString().slice(0, 10);
+}
+const isRecentMoveIn = (r, cutoffISO) => {
+  const mi = String(r.move_in || '').slice(0, 10);
+  return !!mi && mi > cutoffISO;
+};
+
 function transformDelinquency(raw, prior) {
   const all = raw?.results || [];
-  // Only include current+notice tenants with an actual delinquent balance.
-  const rows = all.filter(r => isPursuingStatus(r) && Number(r.delinquent_rent || 0) > 0);
+  const moveInCutoff = moveInGraceCutoffISO();
+  // Only include current+notice tenants with an actual delinquent balance, and
+  // exclude brand-new move-ins (within the 3-day grace) so their deposit doesn't
+  // read as a delinquency before it's effectively due.
+  const rows = all.filter(r =>
+    isPursuingStatus(r) &&
+    Number(r.delinquent_rent || 0) > 0 &&
+    !isRecentMoveIn(r, moveInCutoff)
+  );
   const num = (v) => Number(v || 0);
   const sum = (arr, key) => arr.reduce((s, r) => s + num(r[key]), 0);
   const cfg = window.TINER_CONFIG.thresholds;
@@ -236,12 +258,17 @@ function transformDelinquency(raw, prior) {
 }
 
 function transformDelinquentRows(raw, propertyPortfolioIdx) {
-  // Match KPI scope: only current/notice tenants with a real balance, OR
-  // anyone flagged in_collections (so the eviction drill remains complete).
+  // Match KPI scope: only current/notice tenants with a real balance (excluding
+  // brand-new move-ins in the 3-day grace), OR anyone flagged in_collections
+  // (so the eviction drill remains complete).
+  const moveInCutoff = moveInGraceCutoffISO();
   const rows = (raw?.results || []).filter(r => {
     const bal = Number(r.delinquent_rent || 0);
     const inEv = /yes|true|1/i.test(String(r.in_collections || ''));
-    return inEv || (bal > 0 && /^(current|notice)$/i.test(String(r.tenant_status || '').trim()));
+    if (inEv) return true;
+    return bal > 0 &&
+      /^(current|notice)$/i.test(String(r.tenant_status || '').trim()) &&
+      !isRecentMoveIn(r, moveInCutoff);
   });
   return rows.map((r, i) => ({
     id: r.occupancy_id || i,
