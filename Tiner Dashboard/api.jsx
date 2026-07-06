@@ -183,7 +183,7 @@ const activeProperties = (raw) => (raw?.results || []).filter(isActiveProperty);
 function buildHiddenPropertyIdSet(propertiesRaw) {
   const hidden = new Set();
   for (const p of (propertiesRaw?.results || [])) {
-    if (!isActiveProperty(p)) hidden.add(p.property_id);
+    if (!isActiveProperty(p)) hidden.add(String(p.property_id));  // normalize id type
   }
   return hidden;
 }
@@ -821,12 +821,18 @@ function pickMonthly(snapshots, monthCount) {
 }
 
 // Compute trend series for a portfolio from real daily snapshots.
-function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId) {
+function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId, hiddenPropertyIds) {
   const N = window.TINER_CONFIG.trendMonths;
   if (!history) return window.TINER_DATA.makeEmptyTrend(N);
   const cfg = window.TINER_CONFIG;
-  const matches = (r) => portfolioId === 'all'
-    || (propertyPortfolioIdx.get(r.property_id) || 'ungrouped') === portfolioId;
+  // Same active-only guard as the snapshot view: hidden/closed properties must
+  // never appear in trend series either (including the 'all' portfolio).
+  const hidden = hiddenPropertyIds || new Set();
+  const matches = (r) => {
+    if (hidden.has(String(r.property_id))) return false;
+    return portfolioId === 'all'
+      || (propertyPortfolioIdx.get(r.property_id) || 'ungrouped') === portfolioId;
+  };
 
   const mDelinq  = pickMonthly(history.delinquency   || [], N);
   const mVac     = pickMonthly(history.unit_vacancy  || [], N);
@@ -977,12 +983,14 @@ async function loadDashboard(rangeKey) {
   }
 
   const propertyPortfolioIdx = buildPropertyPortfolioIndex(raw.properties);
+  const hiddenPropertyIds = buildHiddenPropertyIdSet(raw.properties);
 
   return {
     portfolios:    transformPortfolios(raw.properties),
     months:        rollingMonths(window.TINER_CONFIG.trendMonths),
     raw,
     propertyPortfolioIdx,
+    hiddenPropertyIds,
     range:         { from, to },
     rawTrend:      null,  // filled in by phase 2
   };
@@ -1012,9 +1020,9 @@ function computeViewForPortfolio(envelope, portfolioId) {
   // Any row belonging to a hidden property is dropped before portfolio matching,
   // so a non-active property can never leak into delinquency, vacancy, renewals,
   // turns, work orders, or move-ins (rows or their KPI totals).
-  const hiddenPropertyIds = buildHiddenPropertyIdSet(raw.properties);
+  const hiddenPropertyIds = envelope.hiddenPropertyIds || buildHiddenPropertyIdSet(raw.properties);
   const matches = (r) => {
-    if (hiddenPropertyIds.has(r.property_id)) return false;
+    if (hiddenPropertyIds.has(String(r.property_id))) return false;
     return portfolioId === 'all'
       || (propertyPortfolioIdx.get(r.property_id) || 'ungrouped') === portfolioId;
   };

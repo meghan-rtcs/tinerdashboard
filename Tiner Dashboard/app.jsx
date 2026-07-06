@@ -157,9 +157,9 @@ function App() {
   );
   const trend = useMemoA(
     () => envelope.rawTrend
-      ? window.TINER_API.computeTrendForPortfolio(envelope.rawTrend, envelope.propertyPortfolioIdx, portfolioId)
+      ? window.TINER_API.computeTrendForPortfolio(envelope.rawTrend, envelope.propertyPortfolioIdx, portfolioId, envelope.hiddenPropertyIds)
       : window.TINER_DATA.makeEmptyTrend(envelope.months.length || window.TINER_CONFIG.trendMonths),
-    [envelope.rawTrend, envelope.propertyPortfolioIdx, envelope.months, portfolioId]
+    [envelope.rawTrend, envelope.propertyPortfolioIdx, envelope.hiddenPropertyIds, envelope.months, portfolioId]
   );
 
   const data = view.snapshot;
