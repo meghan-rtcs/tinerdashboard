@@ -3,7 +3,7 @@
 const { useState: useStateA, useEffect: useEffectA, useMemo: useMemoA, useCallback: useCallbackA, useRef: useRefA } = React;
 
 const TWEAKS_DEFAULTS = /*EDITMODE-BEGIN*/{
-  "rangeKey": "last_15",
+  "rangeKey": "current_month",
   "portfolio": "all",
   "accentColor": "#9c1d22",
   "showTrendlines": true,
@@ -144,7 +144,7 @@ function App() {
   const [drawer, setDrawer] = useStateA({ open: false, kind: null, filter: null });
 
   const portfolioId = tweaks.portfolio || 'all';
-  const rangeKey = window.TINER_DATA.RANGES[tweaks.rangeKey] ? tweaks.rangeKey : 'last_15';
+  const rangeKey = window.TINER_DATA.RANGES[tweaks.rangeKey] ? tweaks.rangeKey : 'current_month';
   const range = window.TINER_DATA.RANGES[rangeKey];
 
   const { loading, error, envelope, lastSyncedAt, refresh } = useDashboardData(rangeKey);

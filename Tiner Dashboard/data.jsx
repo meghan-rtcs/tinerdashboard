@@ -25,12 +25,12 @@
 
 // Date-range options shown in the toolbar.
 const RANGES = {
-  last_7:  { label: 'Last 7 days' },
-  last_15: { label: 'Last 15 days' },
-  last_30: { label: 'Last 30 days' },
-  mtd:     { label: 'Month to date' },
-  qtd:     { label: 'Quarter to date' },
-  ytd:     { label: 'Year to date' },
+  current_month:   { label: 'Current month' },
+  last_month:      { label: 'Last month' },
+  current_quarter: { label: 'Current quarter' },
+  last_quarter:    { label: 'Last quarter' },
+  this_year:       { label: 'This year' },
+  last_year:       { label: 'Last year' },
 };
 
 // Empty trend shape — used while the (slow) trend fetch is in flight and as

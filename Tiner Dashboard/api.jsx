@@ -98,19 +98,30 @@ async function fetchMany(jobs) {
 
 /* ── Range helpers ─────────────────────────────────────────────────── */
 
-/** Convert a UI range key (`'last_30'`, `'mtd'`, etc.) to {from, to} ISO dates. */
+/** Convert a UI range key (`'current_month'`, `'last_quarter'`, etc.) to {from, to} ISO dates.
+ *  "Current"/"this" periods run from the period start through today.
+ *  "Last" periods span the full previous calendar period. */
 function resolveRange(rangeKey) {
   const today = new Date();
   const iso = (d) => d.toISOString().slice(0, 10);
-  const back = (days) => { const d = new Date(today); d.setDate(d.getDate() - days); return d; };
+  const y = today.getFullYear();
+  const m = today.getMonth();
+  const q = Math.floor(m / 3);
   switch (rangeKey) {
-    case 'last_7':  return { from: iso(back(7)),  to: iso(today) };
-    case 'last_15': return { from: iso(back(15)), to: iso(today) };
-    case 'last_30': return { from: iso(back(30)), to: iso(today) };
-    case 'mtd':     return { from: iso(new Date(today.getFullYear(), today.getMonth(), 1)), to: iso(today) };
-    case 'qtd':     return { from: iso(new Date(today.getFullYear(), Math.floor(today.getMonth()/3)*3, 1)), to: iso(today) };
-    case 'ytd':     return { from: iso(new Date(today.getFullYear(), 0, 1)), to: iso(today) };
-    default:        return { from: iso(back(30)), to: iso(today) };
+    case 'current_month':
+      return { from: iso(new Date(y, m, 1)), to: iso(today) };
+    case 'last_month':
+      return { from: iso(new Date(y, m - 1, 1)), to: iso(new Date(y, m, 0)) };
+    case 'current_quarter':
+      return { from: iso(new Date(y, q * 3, 1)), to: iso(today) };
+    case 'last_quarter':
+      return { from: iso(new Date(y, q * 3 - 3, 1)), to: iso(new Date(y, q * 3, 0)) };
+    case 'this_year':
+      return { from: iso(new Date(y, 0, 1)), to: iso(today) };
+    case 'last_year':
+      return { from: iso(new Date(y - 1, 0, 1)), to: iso(new Date(y - 1, 11, 31)) };
+    default:
+      return { from: iso(new Date(y, m, 1)), to: iso(today) };
   }
 }
 
