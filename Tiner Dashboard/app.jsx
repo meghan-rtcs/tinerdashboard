@@ -37,10 +37,33 @@ function useDashboardData(rangeKey) {
       // client-side via computeViewForPortfolio).
       const envelope = await window.TINER_API.loadDashboard(rangeKey);
       if (req !== reqRef.current) return;
-      setState({ loading: false, error: null, envelope, lastSyncedAt: new Date() });
+      // Keep any previously loaded trend history — it does not depend on the
+      // selected range, and dropping it here made every trend chart blank out
+      // (showing zeros) while the multi-MB history re-download ran.
+      setState(s => ({
+        loading: false, error: null,
+        envelope: { ...envelope, rawTrend: s.envelope?.rawTrend || null },
+        lastSyncedAt: new Date(),
+      }));
 
-      // Phase 2: 12-month raw trends. Merge into the envelope when done.
-      const rawTrend = await window.TINER_API.loadDashboardTrends();
+      // Phase 2: raw trend history from daily snapshots. Range-independent,
+      // so reuse a recent fetch instead of re-downloading it on every range
+      // change (production history is tens of MB).
+      const TREND_TTL_MS = 10 * 60 * 1000;
+      const cache = window.__tinerTrendCache;
+      let rawTrend;
+      if (cache && (Date.now() - cache.at) < TREND_TTL_MS) {
+        rawTrend = cache.data;
+      } else {
+        // Share one in-flight download between concurrent loads (e.g. a poll
+        // firing right as the TTL expires) so we never fetch history twice.
+        if (!window.__tinerTrendPromise) {
+          window.__tinerTrendPromise = window.TINER_API.loadDashboardTrends()
+            .then((data) => { window.__tinerTrendCache = { at: Date.now(), data }; return data; })
+            .finally(() => { window.__tinerTrendPromise = null; });
+        }
+        rawTrend = await window.__tinerTrendPromise;
+      }
       if (req !== reqRef.current) return;
       setState(s => ({ ...s, envelope: { ...s.envelope, rawTrend }, lastSyncedAt: new Date() }));
     } catch (err) {
