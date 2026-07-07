@@ -532,15 +532,30 @@ function WorkOrdersSection({ data, onDrill }) {
             onClick={() => onDrill('work_orders', `status_${s.status}`)}
           />
         ))}
+
+        <SubheadRow name={`Closed · last 3 months (${w.closed_total || 0})`}/>
+        {(w.closed_by_status || []).length === 0 && (
+          <div className="empty" style={{ padding: 14, textAlign: 'center', color: 'var(--text-faint)', fontSize: 12 }}>No closed work orders in the last 3 months.</div>
+        )}
+        {(w.closed_by_status || []).map(s => (
+          <MetricRow
+            key={s.status}
+            name={s.status}
+            glyph={Icon.wrench()}
+            value={s.count}
+            onClick={() => onDrill('work_orders', `status_${s.status}`)}
+          />
+        ))}
       </div>
 
       <div className="callout" style={{ marginTop: 12 }}>
         <strong>{w.total_unit_turns}</strong> unit-turn work orders are tracked separately in the Unit Turns card and excluded from the counts above.
       </div>
       <div className="callout" style={{ marginTop: 8 }}>
-        Includes every active status — New, Assigned, Scheduled, Estimate
-        Requested, Estimated, Waiting, Work Done, and Ready to Bill.
-        Completed and Canceled work orders are excluded.
+        Active covers every in-flight status — New, Assigned, Scheduled,
+        Estimate Requested, Estimated, Waiting, Work Done, and Ready to Bill
+        (all time). Closed covers Completed, Canceled, and Completed No Need
+        To Bill from the last 3 months.
       </div>
     </SectionCard>
   );

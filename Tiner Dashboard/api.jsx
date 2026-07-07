@@ -623,21 +623,27 @@ function transformUnitTurnRows(raw, propertyPortfolioIdx) {
 // Unit-turn work orders are counted separately (they have their own card and
 // their own unit_turn_detail pipeline), so we exclude them from the status
 // breakdown here to avoid double-counting.
-function transformWorkOrders(raw) {
+function transformWorkOrders(raw, closedRaw) {
+  const countByStatus = (list) => {
+    const counts = {};
+    for (const w of list) {
+      const s = (w.status || 'Unknown').trim() || 'Unknown';
+      counts[s] = (counts[s] || 0) + 1;
+    }
+    return Object.entries(counts)
+      .map(([status, count]) => ({ status, count }))
+      .sort((a, b) => b.count - a.count);
+  };
   const rows = raw?.results || [];
   const nonTurn = rows.filter(w => !isUnitTurn(w));
-  const counts = {};
-  for (const w of nonTurn) {
-    const s = (w.status || 'Unknown').trim() || 'Unknown';
-    counts[s] = (counts[s] || 0) + 1;
-  }
-  const by_status = Object.entries(counts)
-    .map(([status, count]) => ({ status, count }))
-    .sort((a, b) => b.count - a.count);
+  const closedRows = closedRaw?.results || [];
+  const closedNonTurn = closedRows.filter(w => !isUnitTurn(w));
   return {
     total: nonTurn.length,
     total_unit_turns: rows.length - nonTurn.length,
-    by_status,
+    by_status: countByStatus(nonTurn),
+    closed_total: closedNonTurn.length,
+    closed_by_status: countByStatus(closedNonTurn),
   };
 }
 
@@ -989,6 +995,13 @@ async function loadDashboard(rangeKey) {
       work_order_statuses: '0,1,2,9,3,6,8,12',
       status_date: 'all',
     }),
+    // Closed work orders (Completed 4, Canceled 5, Completed No Need To
+    // Bill 7). Deliberately uses the report's DEFAULT 3-month status-date
+    // window — all-time closed is ~48k rows, far too heavy for the browser
+    // and not operationally useful. The card labels this "last 3 months".
+    workOrdersClosed: fetchReport(ENDPOINTS.work_orders, {
+      work_order_statuses: '4,5,7',
+    }),
     properties:   fetchReport(ENDPOINTS.property_directory, {}),
   });
 
@@ -1050,6 +1063,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
   const fTickler = filterResults(raw.tickler);
   const fTurns   = filterResults(raw.unitTurns);
   const fWorkOrders = filterResults(raw.workOrders);
+  const fWorkOrdersClosed = filterResults(raw.workOrdersClosed);
 
   // Properties: active-only, then filter by PORTFOLIO_KEY since they don't have
   // a property_id join. activeProperties() drops any hidden property up front.
@@ -1067,7 +1081,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
       renewals:     transformRenewals(fLeases, fOffers, fTickler),
       renewalPct:   transformRenewalPct(fOffers, range),
       turns:        transformUnitTurns(fTurns),
-      workOrders:   transformWorkOrders(fWorkOrders),
+      workOrders:   transformWorkOrders(fWorkOrders, fWorkOrdersClosed),
       moveins:      transformMoveIns(fTickler),
       properties:   transformProperties(fProps, range.from, range.to),
     },
@@ -1076,6 +1090,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
       vacantUnits:       transformVacantRows(fVac, propertyPortfolioIdx),
       unitTurns:         transformUnitTurnRows(fTurns, propertyPortfolioIdx),
       workOrders:        transformWorkOrderRows(fWorkOrders, propertyPortfolioIdx),
+      workOrdersClosed:  transformWorkOrderRows(fWorkOrdersClosed, propertyPortfolioIdx),
       moveIns:           transformMoveInRows(fTickler, propertyPortfolioIdx),
       renewalsExpiring:  transformRenewalsExpiringRows(fLeases, propertyPortfolioIdx),
       renewalsNotice:    transformRenewalsNoticeRows(fLeases, propertyPortfolioIdx),
