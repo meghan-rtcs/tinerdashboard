@@ -552,10 +552,10 @@ function WorkOrdersSection({ data, onDrill }) {
         <strong>{w.total_unit_turns}</strong> unit-turn work orders are tracked separately in the Unit Turns card and excluded from the counts above.
       </div>
       <div className="callout" style={{ marginTop: 8 }}>
-        Active covers every in-flight status — New, Assigned, Scheduled,
-        Estimate Requested, Estimated, Waiting, Work Done, and Ready to Bill
-        (all time). Closed covers Completed, Canceled, and Completed No Need
-        To Bill from the last 3 months.
+        Active covers in-flight statuses — New, Assigned, Scheduled,
+        Estimate Requested, Estimated, Waiting, and Work Done (all time).
+        Closed covers Completed No Need To Bill from the last 3 months.
+        Ready to Bill, Completed, and Canceled are not shown.
       </div>
     </SectionCard>
   );

@@ -161,13 +161,13 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
     if (filter && filter.startsWith('status_')) {
       const status = filter.slice('status_'.length);
       // Closed statuses live in a separate (3-month) list; search both so
-      // drilling into Completed / Canceled rows works.
+      // drilling into closed rows (Completed No Need To Bill) works.
       const closed = filterByPortfolio(rows.workOrdersClosed || []);
       drillRows = drillRows.concat(closed).filter(w => w.status === status);
       title = `Work Orders — ${status}`;
     }
     sub = `${drillRows.length} ${drillRows.length === 1 ? 'work order' : 'work orders'} · unit turns excluded`;
-    if (filter && /status_(Completed|Canceled|Completed No Need To Bill)$/.test(filter)) {
+    if (filter && /status_Completed No Need To Bill$/.test(filter)) {
       sub += ' · last 3 months';
     }
     body = drillRows.length === 0 ? emptyState('No work orders in this group.') : (

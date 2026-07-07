@@ -623,6 +623,13 @@ function transformUnitTurnRows(raw, propertyPortfolioIdx) {
 // Unit-turn work orders are counted separately (they have their own card and
 // their own unit_turn_detail pipeline), so we exclude them from the status
 // breakdown here to avoid double-counting.
+// Statuses intentionally hidden from the dashboard (per Meghan): Ready to
+// Bill is a billing/admin state, and Completed / Canceled closed totals are
+// noise. They are excluded from totals, status lists, and drill-downs alike
+// so every number shown stays consistent.
+const HIDDEN_WO_STATUSES = new Set(['Ready to Bill', 'Completed', 'Canceled']);
+const isHiddenWoStatus = (w) => HIDDEN_WO_STATUSES.has(((w.status || '').trim()));
+
 function transformWorkOrders(raw, closedRaw) {
   const countByStatus = (list) => {
     const counts = {};
@@ -635,12 +642,12 @@ function transformWorkOrders(raw, closedRaw) {
       .sort((a, b) => b.count - a.count);
   };
   const rows = raw?.results || [];
-  const nonTurn = rows.filter(w => !isUnitTurn(w));
+  const nonTurn = rows.filter(w => !isUnitTurn(w) && !isHiddenWoStatus(w));
   const closedRows = closedRaw?.results || [];
-  const closedNonTurn = closedRows.filter(w => !isUnitTurn(w));
+  const closedNonTurn = closedRows.filter(w => !isUnitTurn(w) && !isHiddenWoStatus(w));
   return {
     total: nonTurn.length,
-    total_unit_turns: rows.length - nonTurn.length,
+    total_unit_turns: rows.filter(isUnitTurn).length,
     by_status: countByStatus(nonTurn),
     closed_total: closedNonTurn.length,
     closed_by_status: countByStatus(closedNonTurn),
@@ -649,7 +656,7 @@ function transformWorkOrders(raw, closedRaw) {
 
 function transformWorkOrderRows(raw, propertyPortfolioIdx) {
   return (raw?.results || [])
-    .filter(w => !isUnitTurn(w))
+    .filter(w => !isUnitTurn(w) && !isHiddenWoStatus(w))
     .map((w, i) => ({
       id: w.work_order_id || i,
       status: (w.status || 'Unknown').trim() || 'Unknown',
@@ -847,8 +854,9 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId, hi
   // NOTE: daily work_orders snapshots are intentionally taken with AppFolio's
   // default scope (5 open statuses only) so the historical series keeps one
   // consistent meaning. The live WO card requests a wider ACTIVE scope
-  // (adds Waiting / Work Done / Ready to Bill), so its total will read higher
-  // than snapshot-derived numbers — that difference is expected.
+  // (adds Waiting / Work Done) while hiding some statuses (see
+  // HIDDEN_WO_STATUSES), so its total can differ from snapshot-derived
+  // numbers — that difference is expected.
   const mWO      = pickMonthly(history.work_orders   || [], N);
 
   // Renewals trend — counts come from the lease_expirations report's
