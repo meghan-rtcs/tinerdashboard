@@ -859,14 +859,22 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId, hi
   // numbers — that difference is expected.
   const mWO      = pickMonthly(history.work_orders   || [], N);
 
-  // Renewals trend — counts come from the lease_expirations report's
-  // `last_lease_renewal` field (the actual effective date of each lease's most
-  // recent renewal). This client doesn't always send a renewal offer letter,
-  // so offer-based counts undercount real renewals — last_lease_renewal is the
-  // reliable source. We bucket each renewed lease into the month of its
-  // last_lease_renewal date.
+  // Renewals trend — counts come from `last_lease_renewal` (the actual
+  // effective date of each lease's most recent renewal). Source of truth is
+  // the live tenant_directory report: it covers EVERY current tenant.
+  // lease_expirations cannot be used here — it only returns leases expiring
+  // in the next ~7 months (and ignores from_date/to_date), so a lease
+  // renewed recently (new expiry ~12 months out) drops out of that report
+  // and recent months undercount by ~90%. Offer-based counts undercount too
+  // (renewals are often done outside the offer flow). Verified 2026-07-07:
+  // tenant_directory Mar/Apr/Jun 2026 = 38/46/54 renewed leases vs
+  // lease_expirations' 3/3/2.
+  const tenantDirRows = history.tenant_directory_live;
   const latestLeaseSnap = (history.lease_expirations || []).slice().reverse().find(Boolean);
-  const leaseRows = latestLeaseSnap ? (latestLeaseSnap.results || []).filter(matches) : [];
+  const renewalSourceRows = Array.isArray(tenantDirRows) && tenantDirRows.length
+    ? tenantDirRows
+    : (latestLeaseSnap ? (latestLeaseSnap.results || []) : []);
+  const leaseRows = renewalSourceRows.filter(matches);
   // Dedupe by lease so each lease counts once.
   const seenLease = new Set();
   const renewedLeases = [];
@@ -1035,7 +1043,22 @@ async function loadDashboard(rangeKey) {
 // loadHistorySnapshots for why we don't fetch historical AppFolio reports.
 async function loadDashboardTrends() {
   try {
-    return await loadHistorySnapshots();
+    // tenant_directory is fetched live (not from history snapshots): it is
+    // the only report that carries last_lease_renewal for EVERY current
+    // tenant. lease_expirations only lists leases expiring in the next ~7
+    // months, so leases renewed recently (new expiry ~12 months out) vanish
+    // from it and recent months read near-zero. See renewals trend below.
+    const [history, tenantDir] = await Promise.all([
+      loadHistorySnapshots(),
+      fetchReport(ENDPOINTS.tenant_directory, {}).catch((e) => {
+        console.warn('tenant_directory unavailable for renewals trend:', e);
+        return null;
+      }),
+    ]);
+    history.tenant_directory_live = Array.isArray(tenantDir)
+      ? tenantDir
+      : (tenantDir?.results || null);
+    return history;
   } catch (e) {
     console.warn('Trend data unavailable:', e);
     return null;

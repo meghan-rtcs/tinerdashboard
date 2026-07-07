@@ -5,18 +5,29 @@ description: Why renewal trends come from last_lease_renewal, not renewal_offers
 
 # Renewal tracking source of truth
 
-Track lease renewals per month from the `lease_expirations` report's
+Track lease renewals per month from the `tenant_directory` report's
 `last_lease_renewal` field (ISO `YYYY-MM-DD`), bucketed by month. Do NOT use
-the `renewal_offers` report for renewal trends.
+`lease_expirations` or `renewal_offers` for renewal trends.
 
 **Why:**
+- `lease_expirations` (lease_expiration_detail) only returns leases expiring in
+  the next ~7 months and IGNORES `from_date`/`to_date` entirely (same rows for
+  1-month, 6-month, and 24-month windows). A recently renewed lease gets a new
+  expiry ~12 months out and drops out of the report, so recent months
+  undercount ~90% (a systematic decaying-tail artifact: older months look fine
+  because their renewals now expire inside the window).
+- `tenant_directory` carries `last_lease_renewal` + `occupancy_id` +
+  `property_id` for EVERY current tenant (statuses Current/Notice), no
+  expiration window. Its monthly counts agree with lease_expirations for older
+  months and stay honest for recent ones.
+- Known bias (documented in UI): it is a current-state report, so a renewal by
+  a tenant who later moved out disappears from history (survivorship bias) —
+  acceptable vs the severe undercount.
 - This client does not reliably send renewal offer letters, so offer-based
   counts undercount real renewals. The operator wants HONEST data.
 - AppFolio's `renewal_offers` report ignores BOTH `as_of_date` AND
   `from_date`/`to_date` — it returns the same rows regardless of params, so you
   cannot build a real point-in-time or windowed trend from it.
-- `lease_expirations` is already snapshotted daily by cron; `last_lease_renewal`
-  is populated on ~roughly half the rows and shows real month-to-month variation.
 - The operator explicitly chose to show renewal COUNTS per month and drop the
   renewal rate % entirely.
 

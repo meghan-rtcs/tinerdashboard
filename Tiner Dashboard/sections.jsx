@@ -197,6 +197,8 @@ function RenewalsSection({ data, trend, months, onDrill }) {
         Renewed counts include every lease with a new renewal date — even
         renewals completed outside AppFolio's renewal-offer process.
         Offered / Outstanding only track offers sent through AppFolio.
+        Monthly counts reflect current tenants; a renewal won't show if that
+        tenant has since moved out.
       </div>
     </SectionCard>
   );
