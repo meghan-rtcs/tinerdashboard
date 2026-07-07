@@ -270,19 +270,19 @@ function App() {
               <RenewalsSection data={data} trend={trend} months={months} onDrill={drill}/>
               <DelinquencySection data={data} trend={trend} months={months} rows={rows} portfolioId={portfolioId} onDrill={drill}/>
 
-              {/* Priority row 2 */}
+              {/* Priority row 2 — Renewal Rate sits directly under Lease Renewals (left column) */}
+              <RenewalRateSection data={data} onDrill={drill}/>
               <UnitTurnsSection data={data} trend={trend} months={months} rows={rows} portfolioId={portfolioId} onDrill={drill}/>
-              <MoveInsSection data={data} trend={trend} months={months} rows={rows} portfolioId={portfolioId} onDrill={drill}/>
 
               {/* Secondary */}
-              <RenewalRateSection data={data} onDrill={drill}/>
+              <MoveInsSection data={data} trend={trend} months={months} rows={rows} portfolioId={portfolioId} onDrill={drill}/>
               <WorkOrdersSection data={data} onDrill={drill}/>
               <VacancySection data={data} trend={trend} months={months} onDrill={drill}/>
               <div className="span-2">
                 <PropertiesSection data={data} onDrill={drill}/>
               </div>
 
-              {/* Applications (Aptly) — full width, appended to the single tab */}
+              {/* Applications (AppFolio rental_applications) — full width, appended to the single tab */}
               <div className="span-2">
                 <ApplicationsSection/>
               </div>

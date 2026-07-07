@@ -185,13 +185,18 @@ function RenewalsSection({ data, trend, months, onDrill }) {
         <div className="minicard" onClick={() => onDrill('renewals_outstanding')}>
           <div className="lbl" style={{ color: C.red }}>Outstanding</div>
           <div className="v" style={{ color: C.red }}>{r.outstanding}</div>
-          <div className="meta">offered, no response yet</div>
+          <div className="meta">offered via AppFolio, no response yet</div>
         </div>
       </div>
 
       <div className="callout">
         <strong>MTM Leases:</strong> {r.mtm_leases} currently month-to-month.
         {' '}<strong>Did Not Renew:</strong> {r.did_not_renew} in this window.
+      </div>
+      <div className="callout" style={{ marginTop: 8 }}>
+        Renewed counts include every lease with a new renewal date — even
+        renewals completed outside AppFolio's renewal-offer process.
+        Offered / Outstanding only track offers sent through AppFolio.
       </div>
     </SectionCard>
   );
@@ -531,6 +536,11 @@ function WorkOrdersSection({ data, onDrill }) {
 
       <div className="callout" style={{ marginTop: 12 }}>
         <strong>{w.total_unit_turns}</strong> unit-turn work orders are tracked separately in the Unit Turns card and excluded from the counts above.
+      </div>
+      <div className="callout" style={{ marginTop: 8 }}>
+        AppFolio's API only returns work orders in New, Assigned, Scheduled,
+        Estimate Requested, and Estimated status. Waiting, Work Done, and
+        Ready to Bill are not exposed by the API, so they can't be shown here.
       </div>
     </SectionCard>
   );

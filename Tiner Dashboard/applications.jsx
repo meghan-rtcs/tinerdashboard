@@ -1,49 +1,48 @@
-/* Tiner — Applications (Aptly) section
+/* Tiner — Applications section (AppFolio rental_applications report)
  *
  * Self-contained widget block appended to the single dashboard tab. It fetches
- * the full Aptly card list from our own /api/applications proxy (1-hour cached
- * server-side) and computes every metric client-side. No region grouping.
+ * the rental_applications report from the AppFolio proxy and computes every
+ * metric client-side.
+ *
+ * IMPORTANT: the rental_applications report IGNORES from_date/to_date — it
+ * always returns a fixed rolling window of roughly the last 30 days of
+ * applications (verified against the live API). So there is no "prior 30
+ * days" comparison and no 90-day trend possible; every widget below is scoped
+ * to the window the report actually gives us.
  */
 
 const { useState: uSApp, useEffect: uEApp, useMemo: uMApp, useCallback: uCApp } = React;
 
-// Aptly status uuid → funnel stage. Unknown uuids fall back to appStatus.status.
-const APTLY_STAGE = {
-  'app-incomplete': 'incomplete',
-  'app-some-incomplete': 'incomplete',
-  'pending-screening': 'screening',
-  'pending-decision': 'screening',
-  'application-approved': 'approved',
-  'application-denied': 'denied',
-  'application-cancelled': 'cancelled',
-  'application-closed': 'closed',
-};
-
 const APPROVAL_TARGET = 60;  // green at/above this %, red below — easy to change.
 const DAY_MS = 24 * 60 * 60 * 1000;
+const APP_TREND_DAYS = 30;   // matches the report's fixed ~30-day window
 
-// Normalize one raw Aptly card into the booleans + fields the widgets need.
-function normalizeCard(card) {
-  const status = card.appStatus || {};
-  const uuid = status.uuid || '';
-  const isApproved = !!card.appStatusIsApproved;
-  const isCancelled = !!card.appCancelled;
-  const isIncomplete = uuid === 'app-incomplete' || uuid === 'app-some-incomplete';
-  const isScreening = uuid === 'pending-screening' || uuid === 'pending-decision';
-  const isDecided = !isCancelled && !isIncomplete && !isScreening;
-  const isDenied = uuid === 'application-denied';
-  const created = card.appCreated ? new Date(card.appCreated) : null;
-  const applicant = (card.appPrimaryApplicant && card.appPrimaryApplicant[0] && card.appPrimaryApplicant[0].name) || '—';
-  const location = (card.appLocation && card.appLocation[0] && card.appLocation[0].name) || '—';
+// AppFolio rental application statuses grouped into funnel stages.
+// Observed: New, Info Needed, In Review, In Screening, Decision Pending,
+// Approved, Converting, Converted, Denied, Canceled.
+const APP_STAGE_SCREENING = /^(new|info needed|in review|in screening|decision pending)$/i;
+const APP_STAGE_APPROVED  = /^(approved|converting|converted)$/i;
+const APP_STAGE_DENIED    = /^denied$/i;
+const APP_STAGE_CANCELED  = /^cancell?ed$/i;
+
+// Normalize one report row into the booleans + fields the widgets need.
+function normalizeApp(row) {
+  const status = String(row.status || row.application_status || '').trim() || 'Unknown';
+  const received = row.received ? new Date(row.received) : null;
+  const validReceived = received && !isNaN(received.getTime()) ? received : null;
+  const isApproved = APP_STAGE_APPROVED.test(status) || !!row.approved_at;
+  const isDenied = APP_STAGE_DENIED.test(status) || (!!row.denied_at && !isApproved);
   return {
-    uuid,
-    stage: APTLY_STAGE[uuid] || (status.status || 'unknown'),
-    statusLabel: status.status || APTLY_STAGE[uuid] || 'Unknown',
-    isApproved, isCancelled, isIncomplete, isScreening, isDecided, isDenied,
-    archived: !!card.archived,
-    created: created && !isNaN(created.getTime()) ? created : null,
-    createdDay: card.appCreated ? String(card.appCreated).slice(0, 10) : null,
-    applicant, location,
+    status,
+    isScreening: APP_STAGE_SCREENING.test(status),
+    isApproved,
+    isDenied,
+    isCancelled: APP_STAGE_CANCELED.test(status),
+    isDecided: isApproved || isDenied,
+    created: validReceived,
+    createdDay: validReceived ? String(row.received).slice(0, 10) : null,
+    applicant: row.applicants || '—',
+    location: row.property_name || row.unit_address || '—',
   };
 }
 
@@ -64,43 +63,45 @@ function StageBar({ label, count, total, color, accentLabel }) {
 
 function ApplicationsSection() {
   const [state, setState] = uSApp({ loading: true, error: null, cards: null });
-  const [trendDays, setTrendDays] = uSApp(30);
 
-  const load = uCApp(async (refresh) => {
+  const load = uCApp(async () => {
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
-      const res = await fetch(`/api/applications${refresh ? '?refresh=1' : ''}`, {
+      const base = window.TINER_CONFIG.apiBase || '/api/appfolio';
+      // No date params — this report ignores them (see header comment).
+      const qs = new URLSearchParams({ paginate_results: 'false' });
+      const res = await fetch(`${base}/rental_applications?${qs}`, {
         headers: { Accept: 'application/json' },
         credentials: 'include',
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-      const cards = (body.cards || []).map(normalizeCard);
-      setState({ loading: false, error: null, cards });
+      const rows = Array.isArray(body) ? body : (body.results || []);
+      setState({ loading: false, error: null, cards: rows.map(normalizeApp) });
     } catch (err) {
       setState({ loading: false, error: err.message || String(err), cards: null });
     }
   }, []);
 
-  uEApp(() => { load(false); }, [load]);
+  uEApp(() => { load(); }, [load]);
 
   const cards = state.cards || [];
 
   // ── Widget 1: application count (last 30 days) ────────────────────────
   const counts = uMApp(() => {
     const now = Date.now();
-    let last30 = 0, prior30 = 0, approved30 = 0;
+    let last30 = 0, approved30 = 0;
+    let earliest = null;
     for (const c of cards) {
       if (!c.created) continue;
+      if (!earliest || c.created < earliest) earliest = c.created;
       const age = now - c.created.getTime();
       if (age <= 30 * DAY_MS) {
         last30++;
         if (c.isApproved) approved30++;
-      } else if (age <= 60 * DAY_MS) {
-        prior30++;
       }
     }
-    return { last30, prior30, approved30, delta: last30 - prior30 };
+    return { last30, approved30, earliest };
   }, [cards]);
 
   // ── Widget 2: status / funnel breakdown ───────────────────────────────
@@ -109,13 +110,13 @@ function ApplicationsSection() {
     const screening = cards.filter((c) => c.isScreening).length;
     const approved = cards.filter((c) => c.isApproved).length;
     const denied = cards.filter((c) => c.isDenied).length;
-    const screeningActive = cards.filter((c) => c.isScreening && !c.archived).length;
-    return { applied, screening, approved, denied, screeningActive };
+    const cancelled = cards.filter((c) => c.isCancelled).length;
+    return { applied, screening, approved, denied, cancelled };
   }, [cards]);
 
   // ── Widget 3: approval % ──────────────────────────────────────────────
   const approval = uMApp(() => {
-    const approved = cards.filter((c) => c.isApproved && !c.isCancelled).length;
+    const approved = cards.filter((c) => c.isApproved).length;
     const decided = cards.filter((c) => c.isDecided).length;
     const pct = decided > 0 ? (approved / decided) * 100 : 0;
     return { approved, decided, pct };
@@ -123,7 +124,7 @@ function ApplicationsSection() {
 
   // ── Widget 4: daily trend series ──────────────────────────────────────
   const trend = uMApp(() => {
-    const days = trendDays;
+    const days = APP_TREND_DAYS;
     const labels = [];
     const keys = [];
     const buckets = {};
@@ -141,15 +142,13 @@ function ApplicationsSection() {
     const data = keys.map((k) => buckets[k]);
     const nonZero = data.filter((v) => v > 0).length;
     return { labels, data, hasData: nonZero >= 2 };
-  }, [cards, trendDays]);
+  }, [cards]);
 
-  const deltaLabel = counts.delta > 0 ? `+${counts.delta}` : counts.delta < 0 ? `${counts.delta}` : 'Flat';
-  const deltaTone = counts.delta > 0 ? 'good' : counts.delta < 0 ? 'bad' : 'flat';
   const approvalColor = approval.pct >= APPROVAL_TARGET ? C.good : C.red;
 
   const body = () => {
     if (state.loading && !state.cards) {
-      return <div className="appn-msg">Loading applications from Aptly…</div>;
+      return <div className="appn-msg">Loading applications from AppFolio…</div>;
     }
     if (state.error) {
       return (
@@ -160,7 +159,7 @@ function ApplicationsSection() {
       );
     }
     if (!cards.length) {
-      return <div className="appn-msg">No applications found on this board yet.</div>;
+      return <div className="appn-msg">No applications in the current AppFolio report window.</div>;
     }
     return (
       <React.Fragment>
@@ -168,11 +167,11 @@ function ApplicationsSection() {
         <div className="appn-stat-row">
           <div className="appn-stat">
             <div className="appn-stat-label">Applications · last 30 days</div>
-            <div className="appn-stat-value">
-              {counts.last30}
-              <span className={`delta ${deltaTone}`} style={{ marginLeft: 10, verticalAlign: 'middle' }}>{deltaLabel}</span>
+            <div className="appn-stat-value">{counts.last30}</div>
+            <div className="appn-stat-sub">
+              {counts.approved30} approved in window
+              {counts.earliest ? ` · report window since ${counts.earliest.toLocaleDateString()}` : ''}
             </div>
-            <div className="appn-stat-sub">{counts.approved30} approved in window · vs {counts.prior30} prior 30 days</div>
           </div>
           <div className="appn-stat">
             <div className="appn-stat-label">Approval rate</div>
@@ -183,28 +182,20 @@ function ApplicationsSection() {
           </div>
         </div>
 
-        {/* Funnel */}
+        {/* Funnel — all rows in the report's fixed window */}
         <div className="appn-block">
-          <div className="appn-block-title">Status breakdown</div>
+          <div className="appn-block-title">Status breakdown · current report window</div>
           <StageBar label="Applied" count={funnel.applied} total={funnel.applied} color={C.blue} />
-          <StageBar label="In screening" count={funnel.screening} total={funnel.applied} color={C.warn} accentLabel={`${funnel.screeningActive} active`} />
-          <StageBar label="Approved" count={funnel.approved} total={funnel.applied} color={C.good} />
+          <StageBar label="In screening / review" count={funnel.screening} total={funnel.applied} color={C.warn} />
+          <StageBar label="Approved" count={funnel.approved} total={funnel.applied} color={C.good} accentLabel="incl. converted" />
           <StageBar label="Denied" count={funnel.denied} total={funnel.applied} color={C.red} />
+          <StageBar label="Canceled" count={funnel.cancelled} total={funnel.applied} color={'var(--text-faint)'} />
         </div>
 
         {/* Trend */}
         <div className="appn-block">
           <div className="appn-block-head">
-            <div className="appn-block-title" style={{ margin: 0 }}>New applications per day</div>
-            <div className="appn-toggle">
-              {[30, 90].map((d) => (
-                <button
-                  key={d}
-                  className={`appn-toggle-btn ${trendDays === d ? 'active' : ''}`}
-                  onClick={() => setTrendDays(d)}
-                >{d}d</button>
-              ))}
-            </div>
+            <div className="appn-block-title" style={{ margin: 0 }}>New applications per day · last {APP_TREND_DAYS} days</div>
           </div>
           {trend.hasData ? (
             <LineChart
@@ -215,7 +206,7 @@ function ApplicationsSection() {
             />
           ) : (
             <div className="appn-msg" style={{ border: '1px dashed var(--border)', borderRadius: 8 }}>
-              Not enough application activity in the last {trendDays} days to chart.
+              Not enough application activity in the last {APP_TREND_DAYS} days to chart.
             </div>
           )}
         </div>
@@ -228,13 +219,16 @@ function ApplicationsSection() {
       title="Applications"
       accent={C.blue}
       action={
-        <button className="icon-btn" title="Refresh applications" onClick={() => load(true)}>
+        <button className="icon-btn" title="Refresh applications" onClick={() => load()}>
           {Icon.refresh()}
         </button>
       }
     >
       {body()}
-      <div className="appn-source">Source: Aptly applications board (cached hourly).</div>
+      <div className="appn-source">
+        Source: AppFolio rental applications report (by date received). AppFolio
+        only returns roughly the last 30 days of applications through its API.
+      </div>
     </SectionCard>
   );
 }
