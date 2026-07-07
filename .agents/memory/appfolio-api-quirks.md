@@ -11,11 +11,16 @@ description: Reports that ignore parameters or expose only partial data — veri
   field is `received` (ISO timestamp); statuses observed: New, Info Needed,
   In Review, In Screening, Decision Pending, Approved, Converting, Converted,
   Denied, Canceled.
-- `work_order`: IGNORES every status filter shape tried (statuses:[...],
-  filters.statuses, status). Always returns the same set of open work orders
-  in exactly 5 statuses: New, Assigned, Scheduled, Estimate Requested,
-  Estimated. Waiting / Work Done / Ready to Bill / Completed are NOT exposed
-  by the API at all — do not promise those counts.
+- `work_order`: 15+ body shapes tested (statuses:[...] in Title/snake case,
+  filters.statuses, filters.status, wo_status, status string, statuses:"all",
+  statuses:["all"], US + ISO date ranges, even a bogus param) — ALL return the
+  identical 479-row payload of open WOs in exactly 5 statuses: New, Assigned,
+  Scheduled, Estimate Requested, Estimated. The endpoint silently accepts any
+  body and applies a server-side hidden filter (open statuses only) that no
+  parameter overrides. Fields like completed_on/work_completed_on exist on the
+  rows, so the underlying report supports completed WOs — the lock is in
+  AppFolio's API-side report config, possibly changeable by the account admin
+  or AppFolio support, not via the request.
 - `renewal_summary` (renewal_offers): ignores all date params (see
   appfolio-renewals.md).
 
