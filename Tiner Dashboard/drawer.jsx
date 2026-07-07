@@ -157,7 +157,7 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
 
   if (kind === 'work_orders') {
     let drillRows = filterByPortfolio(rows.workOrders);
-    title = 'Open Work Orders';
+    title = 'Active Work Orders';
     if (filter && filter.startsWith('status_')) {
       const status = filter.slice('status_'.length);
       drillRows = drillRows.filter(w => w.status === status);

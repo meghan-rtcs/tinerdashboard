@@ -1,3 +1,3 @@
 - [AppFolio renewals tracking](appfolio-renewals.md) — track renewals from lease_expirations.last_lease_renewal, NOT renewal_offers (which ignores all date params); gate renewals chart on its own month count.
 - [Property count integrity](property-counts.md) — gained/lost are property counts over overlapping rolling windows, never net to totals; active-only guard (isActiveProperty) is the single property join filter.
-- [AppFolio API quirks](appfolio-api-quirks.md) — rental_applications ignores date params (fixed ~30d window); work_order ignores status filters, only exposes 5 open statuses; always control-test params. Aptly is retired.
+- [AppFolio API quirks](appfolio-api-quirks.md) — work_order filters use NUMERIC codes (work_order_statuses) + status_date="all"; rental_applications ignores date params (~30d window). Control-test params. Aptly retired.

@@ -838,6 +838,11 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId, hi
   const mVac     = pickMonthly(history.unit_vacancy  || [], N);
   const mTickler = pickMonthly(history.tenant_tickler || [], N);
   const mTurnD   = pickMonthly(history.unit_turn_detail || [], N);
+  // NOTE: daily work_orders snapshots are intentionally taken with AppFolio's
+  // default scope (5 open statuses only) so the historical series keeps one
+  // consistent meaning. The live WO card requests a wider ACTIVE scope
+  // (adds Waiting / Work Done / Ready to Bill), so its total will read higher
+  // than snapshot-derived numbers — that difference is expected.
   const mWO      = pickMonthly(history.work_orders   || [], N);
 
   // Renewals trend — counts come from the lease_expirations report's
@@ -974,7 +979,16 @@ async function loadDashboard(rangeKey) {
     renewalOff:   fetchReport(ENDPOINTS.renewal_offers, renewalParams),
     tickler:      fetchReport(ENDPOINTS.tenant_tickler, {}),
     unitTurns:    fetchReport(ENDPOINTS.unit_turn_detail, {}),
-    workOrders:   fetchReport(ENDPOINTS.work_orders, {}),
+    // Work orders: request every ACTIVE status explicitly — AppFolio's
+    // default is only the 5 open codes (0,1,2,9,3). Codes 6/8/12 add
+    // Waiting, Work Done, Ready to Bill. status_date=all disables the
+    // report's default 3-month window so older active WOs aren't hidden.
+    // Completed (4), Canceled (5), Completed No Need To Bill (7) stay
+    // excluded — the card tracks work still in flight.
+    workOrders:   fetchReport(ENDPOINTS.work_orders, {
+      work_order_statuses: '0,1,2,9,3,6,8,12',
+      status_date: 'all',
+    }),
     properties:   fetchReport(ENDPOINTS.property_directory, {}),
   });
 

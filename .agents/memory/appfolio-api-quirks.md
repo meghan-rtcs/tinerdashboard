@@ -11,16 +11,16 @@ description: Reports that ignore parameters or expose only partial data — veri
   field is `received` (ISO timestamp); statuses observed: New, Info Needed,
   In Review, In Screening, Decision Pending, Approved, Converting, Converted,
   Denied, Canceled.
-- `work_order`: 15+ body shapes tested (statuses:[...] in Title/snake case,
-  filters.statuses, filters.status, wo_status, status string, statuses:"all",
-  statuses:["all"], US + ISO date ranges, even a bogus param) — ALL return the
-  identical 479-row payload of open WOs in exactly 5 statuses: New, Assigned,
-  Scheduled, Estimate Requested, Estimated. The endpoint silently accepts any
-  body and applies a server-side hidden filter (open statuses only) that no
-  parameter overrides. Fields like completed_on/work_completed_on exist on the
-  rows, so the underlying report supports completed WOs — the lock is in
-  AppFolio's API-side report config, possibly changeable by the account admin
-  or AppFolio support, not via the request.
+- `work_order`: the status filter is `work_order_statuses` — an array of
+  NUMERIC STRING CODES, not status names: 0 New, 1 Estimate Requested,
+  2 Estimated, 9 Assigned, 3 Scheduled, 6 Waiting, 8 Work Done,
+  12 Ready to Bill, 4 Completed, 5 Canceled, 7 Completed No Need To Bill.
+  Default is ["0","1","2","9","3"] (open only) — that's why name-based
+  filters appeared "ignored". Also: default status-date window is 3 months
+  (status_date_range_from/to, status_date picks which date; "all" disables
+  the window — needed or older active WOs are hidden). Guessed param names
+  are silently swallowed; `columns` IS honored, which is the control test
+  proving the body is parsed.
 - `renewal_summary` (renewal_offers): ignores all date params (see
   appfolio-renewals.md).
 

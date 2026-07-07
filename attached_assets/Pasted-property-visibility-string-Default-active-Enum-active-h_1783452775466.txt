@@ -1,0 +1,88 @@
+property_visibility	
+string
+Default: "active"
+Enum: "active" "hidden" "all"
+The property visibility to filter by.
+
+unit_ids	
+Array of strings
+Unique reference number of the unit or units to filter by.
+
+property	
+object or object or object or object
+The property filter. Expand to view all attributes associated with this filter. You can only submit ONE of the below filters.
+
+parties_ids	
+object
+The occupancy ids to filter by. Expand to view all attributes associated with this filter. If required, you must submit an id for at least one of the below filters.
+
+party_contact_info	
+object or object
+The Vendor filter. Expand to view all attributes associated with this filter. You can only submit ONE of the below filters.
+
+assigned_user	
+string
+Default: "All"
+Assigned user id to filter by.
+
+created_by	
+string
+Default: "All"
+Created by id to filter by.
+
+priority	
+string
+Default: "All"
+Enum: "All" "Urgent" "Normal" "Low"
+Priority to filter by.
+
+from_inspection	
+string
+Default: "All"
+Enum: null null null
+From inspection to filter by.
+
+current_estimate_approval_status	
+string
+Default: "All"
+Enum: "All" "Approved" "Pending" "Rejected"
+Current estimate approval status to filter by.
+
+work_order_statuses	
+Array of strings
+Default: ["0","1","2","9","3"]
+Items Enum: "'0' denotes 'New'" "'1' denotes 'Estimate Requested'" "'2' denotes 'Estimated'" "'9' denotes 'Assigned'" "'3' denotes 'Scheduled'" "'6' denotes 'Waiting'" "'8' denotes 'Work Done'" "'12' denotes 'Ready to Bill'" "'4' denotes 'Completed'" "'5' denotes 'Canceled'" "'7' denotes 'Completed No Need To Bill'"
+Current Work Order Status to filter by.
+
+work_order_types	
+Array of strings
+Default: ["unit_turn","tenant_requested","internal"]
+Items Enum: "internal" "'tenant_requested' denotes 'Resident'" "'unit_turn' denotes 'Unit Turn'"
+Work Order Type to filter by.
+
+unit_turn_category	
+Array of strings
+Default: []
+Items Enum: "all" "'3' denotes 'Appliances'" "'10' denotes 'Blinds'" "'9' denotes 'Carpet Cleaning'" "'11' denotes 'Carpet/Flooring replacement'" "'8' denotes 'Cleaning'" "'4' denotes 'Floors / Carpets'" "'6' denotes 'Housekeeping'" "'7' denotes 'Keys / Locks'" "'12' denotes 'Landscape cleanup / maintenance while vacant'" "'1' denotes 'Maintenance / Repair'" "'5' denotes 'Other'" "'2' denotes 'Paint'"
+Unit turn category to filter by.
+
+status_date_range_from	
+stringYYYY-MM-DD
+Default: "3 months ago"
+The 'Date From' date to filter by.
+
+status_date_range_to	
+stringYYYY-MM-DD
+Default: "Current date"
+The 'Date To' date to filter by.
+
+status_date	
+string
+Default: "0"
+Enum: "all" "'0' denotes 'Created On'" "'1' denotes 'Estimate Requested On'" "'2' denotes 'Estimated On'" "'3' denotes 'Scheduled Start'" "'8' denotes 'Work Done On'" "'4' denotes 'Completed On'"
+The Status Date to filter by.
+
+columns	
+Array of strings
+Returns the specified columns. All columns are returned by default. Look at the response schema to see the available columns.
+

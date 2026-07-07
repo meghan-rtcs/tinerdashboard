@@ -78,6 +78,18 @@ function buildV2Body(params) {
   if (params.from_date)   body.from_date = params.from_date;
   if (params.to_date)     body.to_date = params.to_date;
 
+  // work_order report: status filter uses numeric string codes
+  // (0 New, 1 Estimate Requested, 2 Estimated, 9 Assigned, 3 Scheduled,
+  //  6 Waiting, 8 Work Done, 12 Ready to Bill, 4 Completed, 5 Canceled,
+  //  7 Completed No Need To Bill). Default is the 5 open codes, so the
+  // frontend passes the full active set explicitly. status_date="all"
+  // disables the report's default 3-month status-date window.
+  if (params.work_order_statuses) {
+    body.work_order_statuses = String(params.work_order_statuses)
+      .split(',').map(s => s.trim()).filter(Boolean);
+  }
+  if (params.status_date) body.status_date = String(params.status_date);
+
   const groupId = params.property_group_id;
   if (groupId && groupId !== 'all') {
     body.properties = { property_groups_ids: [String(groupId)] };

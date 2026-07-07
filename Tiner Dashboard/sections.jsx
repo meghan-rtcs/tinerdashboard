@@ -513,13 +513,13 @@ function WorkOrdersSection({ data, onDrill }) {
     >
       <div className="kpi-strap">
         <span className="big">{w.total}</span>
-        <span className="lbl">open work orders (excludes unit turns)</span>
+        <span className="lbl">active work orders (excludes unit turns)</span>
       </div>
 
       <div className="metric-list" style={{ marginTop: 8 }}>
         <SubheadRow name="By status"/>
         {w.by_status.length === 0 && (
-          <div className="empty" style={{ padding: 20, textAlign: 'center', color: 'var(--text-faint)', fontSize: 12 }}>No open work orders in this portfolio.</div>
+          <div className="empty" style={{ padding: 20, textAlign: 'center', color: 'var(--text-faint)', fontSize: 12 }}>No active work orders in this portfolio.</div>
         )}
         {w.by_status.map(s => (
           <MetricRow
@@ -538,9 +538,9 @@ function WorkOrdersSection({ data, onDrill }) {
         <strong>{w.total_unit_turns}</strong> unit-turn work orders are tracked separately in the Unit Turns card and excluded from the counts above.
       </div>
       <div className="callout" style={{ marginTop: 8 }}>
-        AppFolio's API only returns work orders in New, Assigned, Scheduled,
-        Estimate Requested, and Estimated status. Waiting, Work Done, and
-        Ready to Bill are not exposed by the API, so they can't be shown here.
+        Includes every active status — New, Assigned, Scheduled, Estimate
+        Requested, Estimated, Waiting, Work Done, and Ready to Bill.
+        Completed and Canceled work orders are excluded.
       </div>
     </SectionCard>
   );
