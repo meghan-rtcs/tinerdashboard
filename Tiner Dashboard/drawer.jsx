@@ -283,6 +283,30 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
     );
   }
 
+  if (kind === 'nonrev') {
+    const drillRows = filterByPortfolio(rows.nonRevProperties);
+    title = 'Non-Rev Properties';
+    sub = `${drillRows.length} ${drillRows.length === 1 ? 'property' : 'properties'} flagged Rentable = No in the AppFolio unit directory · excluded from all dashboard metrics`;
+    body = drillRows.length === 0 ? emptyState('No properties are marked non-rev right now.') : (
+      <table className="dt-table">
+        <thead>
+          <tr><th>Property</th><th>Address</th><th className="num">Units</th><th>Unit name(s)</th><th>Portfolio</th></tr>
+        </thead>
+        <tbody>
+          {drillRows.map(p => (
+            <tr key={p.id}>
+              <td><strong>{p.property}</strong></td>
+              <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{p.address}</td>
+              <td className="num">{p.units}</td>
+              <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{p.unit_names}</td>
+              <td style={{ fontSize: 12 }}>{p.portfolio_label !== '—' ? p.portfolio_label : portfolioName(p.portfolio)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+
   return (
     <React.Fragment>
       <div className={`drawer-backdrop ${open ? 'open' : ''}`} onClick={onClose}/>

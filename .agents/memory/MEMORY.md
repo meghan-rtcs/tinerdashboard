@@ -1,3 +1,3 @@
 - [AppFolio renewals tracking](appfolio-renewals.md) — count renewals from tenant_directory.last_lease_renewal; lease_expirations only shows leases expiring ≤7mo out so recent months undercount ~90%.
-- [Property count integrity](property-counts.md) — gained/lost are property counts over overlapping rolling windows, never net to totals; active-only guard (isActiveProperty) is the single property join filter.
+- [Property count integrity](property-counts.md) — gained/lost never net to totals; hidden-property-id set is the single join guard — non-rev (unit_directory rentable=No) unions into it, shown on audit card.
 - [AppFolio API quirks](appfolio-api-quirks.md) — work_order filters use NUMERIC codes (work_order_statuses) + status_date="all"; rental_applications ignores date params (~30d window). Control-test params. Aptly retired.

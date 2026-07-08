@@ -188,6 +188,48 @@ function buildHiddenPropertyIdSet(propertiesRaw) {
   return hidden;
 }
 
+// Non-rev guard. unit_directory's `rentable` field marks non-revenue units
+// ("No" = non-rev, e.g. the Corporate office). A property whose units are ALL
+// non-rev is a non-rev property: excluded from every metric, count, and
+// drill-down, but surfaced on its own audit card so the exclusion is visible.
+const isNonRevUnit = (u) => /^no$/i.test(String(u?.rentable || '').trim());
+function buildNonRev(unitsRaw, propertiesRaw) {
+  const unitRows = unitsRaw?.results || [];
+  const byProp = new Map();  // pid -> { total, nonRev }
+  for (const u of unitRows) {
+    const k = String(u.property_id);
+    const e = byProp.get(k) || { total: 0, nonRev: 0 };
+    e.total += 1;
+    if (isNonRevUnit(u)) e.nonRev += 1;
+    byProp.set(k, e);
+  }
+  const propertyIds = new Set();
+  for (const [pid, e] of byProp) {
+    if (e.nonRev > 0 && e.nonRev === e.total) propertyIds.add(pid);
+  }
+  // Audit rows — resolved BEFORE exclusion so names/portfolios still map.
+  const propById = new Map((propertiesRaw?.results || []).map(p => [String(p.property_id), p]));
+  const properties = [...propertyIds].map(pid => {
+    const p = propById.get(pid);
+    const pUnits = unitRows.filter(u => String(u.property_id) === pid);
+    return {
+      id: pid,
+      property: p?.property_name || p?.property || pUnits[0]?.property_name || pUnits[0]?.property || '—',
+      address: p?.property_address || pUnits[0]?.unit_address || '—',
+      portfolio: p ? PORTFOLIO_KEY(p) : (pUnits[0]?.portfolio_id ? String(pUnits[0].portfolio_id) : 'ungrouped'),
+      portfolio_label: p ? PORTFOLIO_LABEL(p) : '—',
+      units: pUnits.length,
+      unit_names: pUnits.map(u => u.unit_name || u.unit || '—').join(', '),
+      visibility: p?.visibility || '—',
+    };
+  }).sort((a, b) => a.property.localeCompare(b.property));
+  return {
+    propertyIds,
+    properties,
+    unitCount: unitRows.filter(isNonRevUnit).length,
+  };
+}
+
 function transformPortfolios(raw) {
   const rows = activeProperties(raw);
   const byGroup = new Map();
@@ -1025,8 +1067,20 @@ async function loadDashboard(rangeKey) {
     if (v instanceof Error) throw new Error(`Failed to load ${k}: ${v.message}`);
   }
 
+  // Non-rev exclusion (unit_directory `rentable` = "No"): drop non-rev units
+  // from the unit base and fully non-rev properties from everything. The
+  // audit list is built first so the excluded properties stay inspectable.
+  const nonRev = buildNonRev(raw.units, raw.properties);
+  raw.units = { results: (raw.units?.results || []).filter(u => !isNonRevUnit(u)) };
+  raw.properties = {
+    results: (raw.properties?.results || []).filter(p => !nonRev.propertyIds.has(String(p.property_id))),
+  };
+
   const propertyPortfolioIdx = buildPropertyPortfolioIndex(raw.properties);
   const hiddenPropertyIds = buildHiddenPropertyIdSet(raw.properties);
+  // Non-rev properties join the hidden set — one guard excludes them from all
+  // property_id joins (delinquency, vacancy, renewals, turns, WOs, trends).
+  for (const pid of nonRev.propertyIds) hiddenPropertyIds.add(pid);
 
   return {
     portfolios:    transformPortfolios(raw.properties),
@@ -1034,6 +1088,7 @@ async function loadDashboard(rangeKey) {
     raw,
     propertyPortfolioIdx,
     hiddenPropertyIds,
+    nonRev: { properties: nonRev.properties, unitCount: nonRev.unitCount },
     range:         { from, to },
     rawTrend:      null,  // filled in by phase 2
   };
@@ -1105,6 +1160,13 @@ function computeViewForPortfolio(envelope, portfolioId) {
       : activeProps.filter(p => PORTFOLIO_KEY(p) === portfolioId),
   };
 
+  // Non-rev audit rows: excluded from every metric above, but listed here so
+  // the exclusion itself is inspectable. Filter by portfolio like the rest.
+  const nonRevAll = envelope.nonRev?.properties || [];
+  const nonRevProps = portfolioId === 'all'
+    ? nonRevAll
+    : nonRevAll.filter(r => r.portfolio === portfolioId);
+
   return {
     snapshot: {
       delinquency:  transformDelinquency(fDelinq),
@@ -1115,6 +1177,10 @@ function computeViewForPortfolio(envelope, portfolioId) {
       workOrders:   transformWorkOrders(fWorkOrders, fWorkOrdersClosed),
       moveins:      transformMoveIns(fTickler),
       properties:   transformProperties(fProps, range.from, range.to),
+      nonRev: {
+        properties: nonRevProps.length,
+        units: nonRevProps.reduce((s, r) => s + (Number(r.units) || 0), 0),
+      },
     },
     rows: {
       delinquentTenants: transformDelinquentRows(fDelinq, propertyPortfolioIdx),
@@ -1127,6 +1193,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
       renewalsNotice:    transformRenewalsNoticeRows(fLeases, propertyPortfolioIdx),
       propertiesGained:  transformPropertyRows(fProps, 'gained', range.from, range.to),
       propertiesLost:    transformPropertyRows(fProps, 'lost', range.from, range.to),
+      nonRevProperties:  nonRevProps,
     },
   };
 }

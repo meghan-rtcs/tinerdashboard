@@ -696,7 +696,32 @@ function PropertiesSection({ data, onDrill }) {
   );
 }
 
+function NonRevSection({ data, onDrill }) {
+  const nr = data.nonRev || { properties: 0, units: 0 };
+  return (
+    <SectionCard title="Non-Rev Properties" accent={C.neutral} onExpand={() => onDrill('nonrev')}>
+      <div className="prop-row" style={{ cursor: 'pointer' }} onClick={() => onDrill && onDrill('nonrev')}>
+        <div className="info">
+          <div className="icon-circle" style={{ background: 'var(--tiner-red-soft)', color: 'var(--tiner-red-dark)' }}>{Icon.building()}</div>
+          <div>
+            <div className="lbl">Marked Non-Rev</div>
+            <div className="meta">Unit directory: Rentable = No</div>
+          </div>
+        </div>
+        <div className="v">{fmt.num(nr.properties)}</div>
+      </div>
+      <div className="callout" style={{ marginTop: 12 }}>
+        These properties are flagged <strong>non-revenue</strong> in AppFolio
+        (every unit has Rentable = No) and are <strong>excluded from all
+        dashboard metrics</strong> — property and unit totals, vacancy,
+        delinquency, renewals, turns, work orders, move-ins, and trends.
+        Click to audit the list.
+      </div>
+    </SectionCard>
+  );
+}
+
 Object.assign(window, {
   TopStrip, RenewalsSection, RenewalRateSection, DelinquencySection, UnitTurnsSection, MoveInsSection,
-  WorkOrdersSection, VacancySection, PropertiesSection, C,
+  WorkOrdersSection, VacancySection, PropertiesSection, NonRevSection, C,
 });

@@ -305,6 +305,11 @@ function App() {
                 <PropertiesSection data={data} onDrill={drill}/>
               </div>
 
+              {/* Non-rev audit — properties excluded from every metric above */}
+              <div className="span-2">
+                <NonRevSection data={data} onDrill={drill}/>
+              </div>
+
               {/* Applications (AppFolio rental_applications) — full width, appended to the single tab */}
               <div className="span-2">
                 <ApplicationsSection/>

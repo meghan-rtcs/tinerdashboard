@@ -34,3 +34,15 @@ matching. Both the snapshot compute path and the trend compute path need this
 guard independently. **Why:** all live data is visibility=Active, so this is
 defensive/no-op today and easy to under-implement (a reviewer caught the trend
 path missing the guard).
+
+# Non-rev exclusion (unit_directory `rentable`)
+
+unit_directory's `rentable` field marks non-revenue units ("No"). A property
+whose units are ALL non-rev is a non-rev property and is excluded from every
+metric by unioning its property_id into the same hidden-property-id set (one
+guard, not a second filter). Non-rev units on mixed properties are dropped from
+the unit base only. **How to apply:** build the audit list (names/portfolios)
+BEFORE filtering the raw bases, and surface exclusions on a drillable audit
+card — the user wants exclusions visible/auditable, never silent.
+**Why:** user directive (Jul 2026); live data has 2 such properties
+(Corporate + one Truckee house), both single-unit.
