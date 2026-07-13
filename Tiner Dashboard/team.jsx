@@ -617,22 +617,26 @@ function TeamPerformance() {
         </div>
       ) : (
         <React.Fragment>
-          {/* Group pills */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '14px 0 18px' }}>
-            {[{ id: 'all', label: 'All groups', units: null }, ...td.groups].map(g => (
-              <button
-                key={g.id}
-                onClick={() => setGroupId(g.id)}
-                style={{
-                  border: '1px solid ' + (groupId === g.id ? 'var(--tiner-red, #9c1d22)' : 'var(--border)'),
-                  background: groupId === g.id ? 'var(--tiner-red, #9c1d22)' : 'var(--surface)',
-                  color: groupId === g.id ? '#fff' : 'var(--text)',
-                  borderRadius: 20, padding: '6px 13px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer',
-                }}
-              >
-                {g.label}{g.units != null ? ` · ${g.units}` : ''}
-              </button>
-            ))}
+          {/* Group filter */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '14px 0 18px' }}>
+            <label htmlFor="team-group-select" style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+              Property group
+            </label>
+            <select
+              id="team-group-select"
+              value={groupId}
+              onChange={(e) => setGroupId(e.target.value)}
+              style={{
+                border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)',
+                borderRadius: 8, padding: '7px 10px', fontSize: 13, fontWeight: 600, cursor: 'pointer', maxWidth: 320,
+              }}
+            >
+              {[{ id: 'all', label: 'All groups', units: null }, ...td.groups].map(g => (
+                <option key={g.id} value={g.id}>
+                  {g.label}{g.units != null ? ` (${g.units} units)` : ''}
+                </option>
+              ))}
+            </select>
           </div>
 
           {/* Score + bonus + trend row */}
