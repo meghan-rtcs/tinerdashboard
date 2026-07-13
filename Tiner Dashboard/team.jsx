@@ -246,17 +246,24 @@ function computeTeamKpis(td, groupId) {
   {
     const today = new Date().toISOString().slice(0, 10);
     const in60 = (() => { const d = new Date(); d.setDate(d.getDate() + 60); return d.toISOString().slice(0, 10); })();
+    // Leases already renewed get a new expiry ~12 months out and naturally
+    // leave this window, so the denominator is "leases still expiring soon".
+    // Decided = renewal action underway: Renewed, Pending (offer sent), or
+    // Notice Given / move-out scheduled. "Not Eligible" leases are excluded
+    // from the denominator entirely. MTM leases have no expiry date and never
+    // enter this window (already a decided state).
     const expiring = rowsIn(td.leaseExp).filter(r => {
       const d = String(r.lease_expires || '').slice(0, 10);
-      return d && d >= today && d <= in60;
+      return d && d >= today && d <= in60 && !/not\s*eligible/i.test(String(r.status || ''));
     });
-    const isDecided = (r) => !!r.move_out || /renewed/i.test(String(r.status || '')) || /month.to.month/i.test(String(r.lease_expires_month || ''));
+    const isDecided = (r) => !!r.move_out
+      || /renewed|pending|notice/i.test(String(r.status || ''));
     const decided = expiring.filter(isDecided);
     const actual = expiring.length > 0 ? (decided.length / expiring.length) * 100 : null;
     kpis.push({
       id: 'renewals',
       label: 'Renewals decided on time',
-      desc: '% of leases expiring in the next 60 days with a decided outcome (renewed, move-out, or month-to-month)',
+      desc: '% of leases expiring in the next 60 days with renewal action underway (renewed, offer pending, or notice given)',
       source: 'lease_expirations',
       target: 100, dir: 'gte', fmtKind: 'pct',
       targetLabel: '100%',
@@ -302,9 +309,16 @@ function useTeamData(unlocked) {
           unitTurns:   A.fetchReport('unit_turn_detail', {}),
           leaseExp:    A.fetchReport('lease_expirations', {}),
           tickler:     A.fetchReport('tenant_tickler', { from_date: qFrom, to_date: qTo }),
-          // All statuses incl. completed/canceled — a WO counts against the
-          // first-30-days KPI no matter what state it ended up in.
-          workOrders:  A.fetchReport('work_orders', { work_order_statuses: '0,1,2,9,3,6,8,12,4,5,7' }),
+          // A WO counts against the first-30-days KPI no matter what state it
+          // ended up in, so we need every WO created this quarter. The report
+          // ignores from/to date params and status_date=all across ALL
+          // statuses is ~49k rows — too heavy. Complete coverage without the
+          // weight: (a) every ACTIVE WO with status_date=all (small set), and
+          // (b) closed WOs in the default 3-month status-date window — a WO
+          // created this quarter that's now closed was closed this quarter,
+          // so its status date is always inside that window.
+          workOrdersActive: A.fetchReport('work_orders', { work_order_statuses: '0,1,2,9,3,6,8,12', status_date: 'all' }),
+          workOrdersClosed: A.fetchReport('work_orders', { work_order_statuses: '4,5,7' }),
         };
         const entries = Object.entries(jobs);
         const settled = await Promise.allSettled(entries.map(([, p]) => p));
@@ -313,6 +327,18 @@ function useTeamData(unlocked) {
           if (settled[i].status === 'rejected') throw new Error(`Failed to load ${k}: ${settled[i].reason?.message || settled[i].reason}`);
           out[k] = settled[i].value;
         });
+        // Merge active + closed into one WO set, deduped by work_order_id.
+        const seen = new Set();
+        const merged = [];
+        for (const w of [...(out.workOrdersActive?.results || []), ...(out.workOrdersClosed?.results || [])]) {
+          const id = String(w.work_order_id || w.work_order_number || '');
+          if (id && seen.has(id)) continue;
+          if (id) seen.add(id);
+          merged.push(w);
+        }
+        out.workOrders = { results: merged };
+        delete out.workOrdersActive;
+        delete out.workOrdersClosed;
         return out;
       })();
 
@@ -509,10 +535,12 @@ function TeamPerformance() {
   const [groupId, setGroupId] = useStateT('all');
   const [drill, setDrill] = useStateT(null);
   const [snapshots, setSnapshots] = useStateT(null);
+  // Canonical quarter comes back from the server (America/Los_Angeles) with
+  // each snapshot upsert; the client-local value is only the initial guess.
+  const [serverQuarter, setServerQuarter] = useStateT(null);
   const { loading, error, td, refresh } = useTeamData(unlocked);
 
-  const { year, quarter } = currentQuarter();
-  const qKey = `${year}-Q${quarter}`;
+  const { year, quarter } = serverQuarter || currentQuarter();
 
   // Results for the selected group + the full per-group payload for snapshots.
   const result = useMemoT(() => (td ? computeTeamKpis(td, groupId) : null), [td, groupId]);
@@ -537,9 +565,12 @@ function TeamPerformance() {
     let cancelled = false;
     (async () => {
       try {
-        await teamFetch('/api/team/snapshot', { method: 'POST', body: JSON.stringify({ payload: allPayload }) });
+        const posted = await teamFetch('/api/team/snapshot', { method: 'POST', body: JSON.stringify({ payload: allPayload }) });
         const r = await teamFetch('/api/team/snapshots');
-        if (!cancelled) setSnapshots(r.snapshots || []);
+        if (!cancelled) {
+          if (posted && posted.year) setServerQuarter({ year: posted.year, quarter: posted.quarter });
+          setSnapshots(r.snapshots || []);
+        }
       } catch (e) {
         if (e.unauthorized) { if (!cancelled) setUnlocked(false); return; }
         console.warn('[team] snapshot sync failed:', e.message);

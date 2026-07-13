@@ -64,3 +64,17 @@ expiring set (forward-looking) and its renewed set (historical
 - Caveat to surface in UI: offer-less (informal) renewals are undercounted.
 - NOTE: code review enforces the literal spec (renewed÷expiring, period-scoped,
   columns Expiring/Renewed/Rate) — do not substitute a "decided" denominator.
+
+# lease_expirations `status` semantics (verified live 2026-07-13)
+
+Observed values: `Eligible` (vast majority = no renewal action yet),
+`Pending` (offer sent), `Renewed`, `Notice Given`, `Not Eligible`.
+Month-to-month rows have `lease_expires` = null (`lease_expires_month` =
+"Month-To-Month") so they never enter a date-window filter.
+
+**How to apply (forward-looking "renewals decided" KPI):** for leases expiring
+in the next N days, decided = status Renewed/Pending/Notice Given or
+`move_out` set; exclude `Not Eligible` from the denominator. Renewed leases
+drop out of the window naturally (new expiry ~12mo out), so the metric reads
+"expiring leases with action underway" — denominator shrinks as work is done.
+This is honest forward-looking; do NOT use it for historical rates (see above).

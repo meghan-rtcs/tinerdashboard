@@ -23,6 +23,14 @@ description: Reports that ignore parameters or expose only partial data — veri
   proving the body is parsed.
 - `renewal_summary` (renewal_offers): ignores all date params (see
   appfolio-renewals.md).
+- `work_order` also IGNORES `from_date`/`to_date` (created-date filtering is
+  not possible). `status_date=all` across ALL statuses returns ~49k rows —
+  too heavy for the browser. Complete "every WO created in window ≤3mo"
+  coverage without the weight: fetch ACTIVE statuses (0,1,2,9,3,6,8,12) with
+  status_date=all (small set) PLUS closed statuses (4,5,7) with the default
+  3-month window (a WO created in-window that's now closed was closed
+  in-window, so its status date is inside the default window), then merge
+  deduped by `work_order_id`.
 
 **How to apply:** before promising any new filter/window on an AppFolio
 report, verify live with a control test (e.g. request "Completed" and check
