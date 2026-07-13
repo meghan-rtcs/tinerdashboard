@@ -96,6 +96,17 @@ const TIER_FRACTION = { 3: 1, 2: 2 / 3, 1: 1 / 3, 0: 0 };
 const TIER_LABEL = { 3: 'Best', 2: 'Better', 1: 'Good', 0: 'Missed' };
 const TIER_COLOR = { 3: '#1e7d47', 2: '#c9a400', 1: '#d97a1f', 0: '#c0392b' };
 
+// Static KPI metadata for rendering FROZEN snapshots (past quarters), whose
+// stored payloads carry only {id, actual, score, payout}. Must stay in sync
+// with the KPI definitions in computeTeamKpis.
+const KPI_META = {
+  delinquency:   { label: 'Delinquency management',      targetLabel: '≥ 99%', fmtKind: 'pct' },
+  vacancy:       { label: 'Vacancy rate',                targetLabel: '≤ 2%',  fmtKind: 'pct' },
+  turns:         { label: 'Unit turns ≤ 14 days',        targetLabel: '100%',  fmtKind: 'pct' },
+  newTenancyWos: { label: 'Work orders in first 30 days', targetLabel: '0',    fmtKind: 'count' },
+  renewals:      { label: 'Renewals decided on time',    targetLabel: '100%',  fmtKind: 'pct' },
+};
+
 function fmtActual(v, kind) {
   if (v == null) return 'No data';
   if (kind === 'count') return String(v);
@@ -534,6 +545,7 @@ function QuarterTrend({ snapshots, groupId }) {
 function TeamPerformance() {
   const [unlocked, setUnlocked] = useStateT(() => !!getTeamToken());
   const [groupId, setGroupId] = useStateT('all');
+  const [period, setPeriod] = useStateT('q' + currentQuarter().quarter);
   const [drill, setDrill] = useStateT(null);
   const [snapshots, setSnapshots] = useStateT(null);
   // Canonical quarter comes back from the server (America/Los_Angeles) with
@@ -586,11 +598,54 @@ function TeamPerformance() {
   const slot = TEAM_CFG.maxBonusPerQuarter / 5;
   const money = (v) => v == null ? '—' : `$${v.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 
+  // ── Period view model ──────────────────────────────────────────────
+  // Current quarter = live QTD numbers; past quarters = frozen snapshots;
+  // full-year views = totals across that year's captured quarters (the
+  // current quarter's snapshot is upserted on load, so this-year totals
+  // include quarter-to-date automatically).
+  const periodNum = /^q[1-4]$/.test(period) ? Number(period.slice(1)) : null;
+  const isLive = periodNum === quarter;
+  const snapGroup = (y, q) => {
+    const s = (snapshots || []).find(x => x.year === y && x.quarter === q);
+    return s?.payload?.groups?.[groupId] || null;
+  };
+  const view = (() => {
+    if (isLive) {
+      return result ? {
+        mode: 'live', label: `${quarterLabel(year, quarter)} (current)`,
+        earned: result.earned, possible: result.possible, scorePct: result.scorePct, kpis: result.kpis,
+      } : null;
+    }
+    if (periodNum != null) {
+      const g = snapGroup(year, periodNum);
+      if (!g) return { mode: 'empty', label: quarterLabel(year, periodNum) };
+      const kpis = (g.kpis || []).map(k => ({ ...(KPI_META[k.id] || { label: k.id }), ...k, detail: null }));
+      return {
+        mode: 'quarter', label: quarterLabel(year, periodNum),
+        earned: g.earned, possible: g.possible,
+        scorePct: g.possible > 0 ? (g.earned / g.possible) * 100 : null, kpis,
+      };
+    }
+    const Y = period === 'lastyear' ? year - 1 : year;
+    const rows = (snapshots || [])
+      .filter(s => s.year === Y)
+      .sort((a, b) => a.quarter - b.quarter)
+      .map(s => ({ quarter: s.quarter, g: s.payload?.groups?.[groupId] }))
+      .filter(r => r.g);
+    if (rows.length === 0) return { mode: 'empty', label: `Full year ${Y}` };
+    const earned = rows.reduce((a, r) => a + (r.g.earned || 0), 0);
+    const possible = rows.reduce((a, r) => a + (r.g.possible || 0), 0);
+    return {
+      mode: 'year', label: `Full year ${Y}`,
+      earned, possible, scorePct: possible > 0 ? (earned / possible) * 100 : null, quarters: rows,
+    };
+  })();
+
   return (
     <React.Fragment>
       <div className="page-title-row">
         <div>
-          <h1 className="page-title">Team Performance — {quarterLabel(year, quarter)}</h1>
+          <h1 className="page-title">Team Performance — {view ? view.label : quarterLabel(year, quarter)}</h1>
           <p className="page-sub">
             {TEAM_CFG.roleLabel} · quarterly bonus scoring · max {money(TEAM_CFG.maxBonusPerQuarter)}/quarter (placeholder)
           </p>
@@ -617,8 +672,8 @@ function TeamPerformance() {
         </div>
       ) : (
         <React.Fragment>
-          {/* Group filter */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '14px 0 18px' }}>
+          {/* Filters */}
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, margin: '14px 0 18px' }}>
             <label htmlFor="team-group-select" style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
               Property group
             </label>
@@ -637,67 +692,136 @@ function TeamPerformance() {
                 </option>
               ))}
             </select>
+            <label htmlFor="team-period-select" style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginLeft: 8 }}>
+              Period
+            </label>
+            <select
+              id="team-period-select"
+              value={period}
+              onChange={(e) => setPeriod(e.target.value)}
+              style={{
+                border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)',
+                borderRadius: 8, padding: '7px 10px', fontSize: 13, fontWeight: 600, cursor: 'pointer',
+              }}
+            >
+              {[1, 2, 3, 4].map(q => (
+                <option key={q} value={'q' + q}>
+                  Q{q} {year}{q === quarter ? ' (current)' : ''}
+                </option>
+              ))}
+              <option value="year">Full year {year}</option>
+              <option value="lastyear">Full year {year - 1}</option>
+            </select>
           </div>
 
-          {/* Score + bonus + trend row */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr 1.2fr', gap: 18, alignItems: 'center', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '18px 22px', marginBottom: 18 }}>
-            <ScoreRing pct={result?.scorePct}/>
-            <div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>Quarter-to-date bonus · {groupObj.label}</div>
-              <div style={{ fontSize: 30, fontWeight: 800, marginTop: 4 }}>
-                {money(Math.round(result?.earned || 0))}
-                <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-muted)' }}> / {money(result?.possible || 0)} scoreable</span>
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
-                Each KPI is worth {money(slot)}. Best = full, Better = ⅔, Good = ⅓, Missed = none. KPIs with no data are excluded from the scoreable total.
+          {view?.mode === 'empty' ? (
+            <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '48px 24px', textAlign: 'center', color: 'var(--text-muted)', marginBottom: 18 }}>
+              <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--text)' }}>No data captured for {view.label}</div>
+              <div style={{ fontSize: 13, marginTop: 6 }}>
+                Scores are saved once per quarter starting {quarterLabel(year, quarter)} — past periods before that were never captured.
               </div>
             </div>
-            <div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>Quarterly trend</div>
-              <QuarterTrend snapshots={snapshots} groupId={groupId}/>
-            </div>
-          </div>
+          ) : (
+            <React.Fragment>
+              {/* Score + bonus + trend row */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr 1.2fr', gap: 18, alignItems: 'center', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '18px 22px', marginBottom: 18 }}>
+                <ScoreRing pct={view?.scorePct}/>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                    {view?.mode === 'live' ? 'Quarter-to-date bonus' : view?.mode === 'year' ? 'Year total' : 'Quarter bonus (frozen)'} · {groupObj.label}
+                  </div>
+                  <div style={{ fontSize: 30, fontWeight: 800, marginTop: 4 }}>
+                    {money(Math.round(view?.earned || 0))}
+                    <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-muted)' }}> / {money(view?.possible || 0)} scoreable</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                    {view?.mode === 'year'
+                      ? `Totals across ${view.quarters.length} captured quarter${view.quarters.length === 1 ? '' : 's'}. Each quarter's max is ${money(TEAM_CFG.maxBonusPerQuarter)}.`
+                      : `Each KPI is worth ${money(slot)}. Best = full, Better = ⅔, Good = ⅓, Missed = none. KPIs with no data are excluded from the scoreable total.`}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>Quarterly trend</div>
+                  <QuarterTrend snapshots={snapshots} groupId={groupId}/>
+                </div>
+              </div>
 
-          {/* KPI table */}
-          <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, overflow: 'hidden', marginBottom: 18 }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5 }}>
-              <thead>
-                <tr style={{ background: 'var(--surface-alt, #faf9f7)' }}>
-                  {['KPI', 'Target', 'Actual', 'Score', 'Payout'].map(h => (
-                    <th key={h} style={{ textAlign: h === 'KPI' ? 'left' : 'right', padding: '10px 16px', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)', borderBottom: '1px solid var(--border)' }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {result.kpis.map(k => (
-                  <tr key={k.id} onClick={() => setDrill(k)} style={{ cursor: 'pointer' }}
-                      onMouseEnter={(e) => e.currentTarget.style.background = 'var(--surface-alt, #faf9f7)'}
-                      onMouseLeave={(e) => e.currentTarget.style.background = ''}>
-                    <td style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
-                      <div style={{ fontWeight: 600 }}>{k.label}</div>
-                      <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{k.desc}</div>
-                    </td>
-                    <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap' }}>{k.targetLabel}</td>
-                    <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap', fontWeight: 700 }}>
-                      {fmtActual(k.actual, k.fmtKind)}
-                      {k.denomNote && <div style={{ fontSize: 11, fontWeight: 400, color: 'var(--text-muted)' }}>{k.denomNote}</div>}
-                    </td>
-                    <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}><TierBadge score={k.score}/></td>
-                    <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap', fontWeight: 600 }}>
-                      {k.payout == null ? '—' : money(Math.round(k.payout))}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+              {view?.mode === 'year' ? (
+                /* Quarter breakdown table */
+                <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, overflow: 'hidden', marginBottom: 18 }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5 }}>
+                    <thead>
+                      <tr style={{ background: 'var(--surface-alt, #faf9f7)' }}>
+                        {['Quarter', 'Earned', 'Scoreable', 'Score'].map(h => (
+                          <th key={h} style={{ textAlign: h === 'Quarter' ? 'left' : 'right', padding: '10px 16px', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)', borderBottom: '1px solid var(--border)' }}>{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {view.quarters.map(r => {
+                        const pct = r.g.possible > 0 ? (r.g.earned / r.g.possible) * 100 : null;
+                        return (
+                          <tr key={r.quarter}>
+                            <td style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)', fontWeight: 600 }}>
+                              Q{r.quarter}{r.quarter === quarter && (period !== 'lastyear') ? ' (current, still moving)' : ''}
+                            </td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', fontWeight: 700 }}>{money(Math.round(r.g.earned || 0))}</td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{money(r.g.possible || 0)}</td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{pct == null ? '—' : `${pct.toFixed(0)}%`}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                /* KPI table */
+                <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, overflow: 'hidden', marginBottom: 18 }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5 }}>
+                    <thead>
+                      <tr style={{ background: 'var(--surface-alt, #faf9f7)' }}>
+                        {['KPI', 'Target', 'Actual', 'Score', 'Payout'].map(h => (
+                          <th key={h} style={{ textAlign: h === 'KPI' ? 'left' : 'right', padding: '10px 16px', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)', borderBottom: '1px solid var(--border)' }}>{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(view?.kpis || []).map(k => (
+                        <tr key={k.id} onClick={k.detail ? () => setDrill(k) : undefined} style={{ cursor: k.detail ? 'pointer' : 'default' }}
+                            onMouseEnter={k.detail ? (e) => e.currentTarget.style.background = 'var(--surface-alt, #faf9f7)' : undefined}
+                            onMouseLeave={k.detail ? (e) => e.currentTarget.style.background = '' : undefined}>
+                          <td style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
+                            <div style={{ fontWeight: 600 }}>{k.label}</div>
+                            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{k.desc}</div>
+                          </td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap' }}>{k.targetLabel}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap', fontWeight: 700 }}>
+                            {fmtActual(k.actual, k.fmtKind)}
+                            {k.denomNote && <div style={{ fontSize: 11, fontWeight: 400, color: 'var(--text-muted)' }}>{k.denomNote}</div>}
+                          </td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}><TierBadge score={k.score}/></td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap', fontWeight: 600 }}>
+                            {k.payout == null ? '—' : money(Math.round(k.payout))}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
-          <div className="note-strip">
-            <span>
-              Quarter-to-date view — scores move until {quarterLabel(year, quarter)} closes, then the snapshot freezes.
-              Click any KPI row to see the records behind it. Sources: delinquency, unit_vacancy, unit_directory, unit_turn_detail, tenant_tickler, work_orders, lease_expirations, property_group_directory.
-            </span>
-          </div>
+              <div className="note-strip">
+                <span>
+                  {view?.mode === 'live'
+                    ? `Quarter-to-date view — scores move until ${quarterLabel(year, quarter)} closes, then the snapshot freezes. Click any KPI row to see the records behind it. `
+                    : view?.mode === 'year'
+                      ? 'Year totals come from each quarter\u2019s saved snapshot; the current quarter keeps moving until it closes. '
+                      : `Frozen snapshot of ${view?.label} — these scores no longer change. Record-level drilldowns are only available for the current quarter. `}
+                  Sources: delinquency, unit_vacancy, unit_directory, unit_turn_detail, tenant_tickler, work_orders, lease_expirations, property_group_directory.
+                </span>
+              </div>
+            </React.Fragment>
+          )}
         </React.Fragment>
       )}
 
