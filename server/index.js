@@ -90,6 +90,10 @@ function buildV2Body(params) {
       .split(',').map(s => s.trim()).filter(Boolean);
   }
   if (params.status_date) body.status_date = String(params.status_date);
+  // Explicit status-date window (overrides the report's default 3-month
+  // window) — used by the Team tab to reach closed WOs from earlier quarters.
+  if (params.status_date_range_from) body.status_date_range_from = String(params.status_date_range_from);
+  if (params.status_date_range_to)   body.status_date_range_to = String(params.status_date_range_to);
 
   const groupId = params.property_group_id;
   if (groupId && groupId !== 'all') {
@@ -287,8 +291,11 @@ async function warmCacheOnBoot() {
     ['delinquency',        { ...PAGINATE }],
     ['lease_expirations',  { ...PAGINATE }],
     ['tenant_tickler',     { ...PAGINATE, from_date: iso(qStart), to_date: iso(today) }],
+    ['tenant_directory',   { ...PAGINATE }],
     ['work_orders',        { ...PAGINATE, work_order_statuses: '0,1,2,9,3,6,8,12', status_date: 'all' }],
-    ['work_orders',        { ...PAGINATE, work_order_statuses: '4,5,7' }],
+    // Closed WOs: explicit status window back to Jan 1 (UTC year, matching
+    // the browser) so past quarters of this year are reconstructable.
+    ['work_orders',        { ...PAGINATE, work_order_statuses: '4,5,7', status_date_range_from: `${today.getUTCFullYear()}-01-01` }],
   ];
 
   console.log('[warm] pre-fetching snapshot reports…');

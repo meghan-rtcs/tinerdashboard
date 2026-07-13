@@ -41,6 +41,18 @@ function quarterRange() {
   return { from: iso(new Date(now.getFullYear(), q * 3, 1)), to: iso(now) };
 }
 function quarterLabel(y, q) { return `Q${q} ${y}`; }
+// Full calendar range of any quarter, capped at today (UTC, same convention
+// as quarterRange above).
+function quarterRangeFor(y, q) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const from = `${y}-${pad((q - 1) * 3 + 1)}-01`;
+  const endMonth = q * 3;
+  const lastDay = new Date(Date.UTC(y, endMonth, 0)).getUTCDate();
+  let to = `${y}-${pad(endMonth)}-${pad(lastDay)}`;
+  const today = new Date().toISOString().slice(0, 10);
+  if (to > today) to = today;
+  return { from, to };
+}
 
 /* ── Team API helpers ────────────────────────────────────────────────── */
 
@@ -114,8 +126,14 @@ function fmtActual(v, kind) {
 }
 
 // Compute the 5 KPIs for one group id ('all' = every property group).
-function computeTeamKpis(td, groupId) {
+// opts.range overrides the quarter window; opts.retro = rebuilding a PAST
+// quarter from historical records — point-in-time KPIs (delinquency,
+// vacancy, renewals) can't be back-dated and are excluded (actual: null),
+// and move-ins come from tenant_directory instead of the tickler (which
+// ignores date params and only shows the current window).
+function computeTeamKpis(td, groupId, opts = {}) {
   const A = window.TINER_API;
+  const retro = !!opts.retro;
   const hidden = td.hiddenPropertyIds;
   const groupSets = td.propertyGroupIdx;   // Map(pid → Set(groupId))
   const inGroup = (pid) => {
@@ -127,11 +145,20 @@ function computeTeamKpis(td, groupId) {
   };
   const rowsIn = (raw) => (raw?.results || []).filter(r => inGroup(r.property_id));
 
-  const { from: qFrom, to: qTo } = quarterRange();
+  const { from: qFrom, to: qTo } = opts.range || quarterRange();
   const kpis = [];
 
+  const retroStub = (id, source) => ({
+    ...KPI_META[id], id, source,
+    desc: 'Point-in-time measure — AppFolio has no historical view, so it can\u2019t be rebuilt for past periods',
+    actual: null, detail: null,
+    target: 0, dir: 'gte',
+  });
+
   /* 1 — Delinquency management */
-  {
+  if (retro) {
+    kpis.push(retroStub('delinquency', 'delinquency + unit_vacancy + unit_directory'));
+  } else {
     const units = rowsIn(td.units);
     const vac = rowsIn(td.vacancy);
     const unrented = vac.filter(u => /Unrented/i.test(u.unit_status || '')).length;
@@ -161,7 +188,9 @@ function computeTeamKpis(td, groupId) {
   }
 
   /* 2 — Vacancy rate */
-  {
+  if (retro) {
+    kpis.push(retroStub('vacancy', 'unit_vacancy + unit_directory'));
+  } else {
     const units = rowsIn(td.units);
     const vacRows = rowsIn(td.vacancy).filter(u => /Unrented/i.test(u.unit_status || ''));
     const actual = units.length > 0 ? (vacRows.length / units.length) * 100 : null;
@@ -199,7 +228,7 @@ function computeTeamKpis(td, groupId) {
       targetLabel: '100%',
       actual,
       detail: {
-        note: `${within.length} of ${turns.length} turns completed ≤ 14 days this quarter`,
+        note: `${within.length} of ${turns.length} turns completed ≤ 14 days in this period`,
         columns: ['Unit', 'Move-out', 'Completed', 'Days'],
         rows: turns
           .slice()
@@ -211,10 +240,34 @@ function computeTeamKpis(td, groupId) {
 
   /* 4 — Work orders in first 30 days of new tenancy */
   {
-    const moveIns = rowsIn(td.tickler).filter(r =>
-      /^move.?in$/i.test(String(r.event || '').trim()) &&
-      r.move_in_date && String(r.move_in_date).slice(0, 10) >= qFrom && String(r.move_in_date).slice(0, 10) <= qTo
-    );
+    // Live: tickler move-in events for the current window. Retro: the
+    // tickler ignores date params, so rebuild move-ins from tenant_directory
+    // (move_in date, deduped by occupancy — one row per co-tenant). Honest
+    // caveat: tenant_directory only lists CURRENT/notice tenants, so anyone
+    // who moved in that quarter and has since left is not counted.
+    const moveIns = retro
+      ? (() => {
+          const seen = new Set();
+          return rowsIn(td.tenantDir).filter(r => {
+            const d = String(r.move_in || '').slice(0, 10);
+            if (!d || d < qFrom || d > qTo) return false;
+            const oid = String(r.occupancy_id || '');
+            if (oid && seen.has(oid)) return false;
+            if (oid) seen.add(oid);
+            return true;
+          }).map(r => ({
+            tenant: r.tenant || [r.first_name, r.last_name].filter(Boolean).join(' '),
+            property_name: r.property_name || r.property,
+            move_in_date: r.move_in,
+            occupancy_id: r.occupancy_id,
+            unit_id: r.unit_id,
+            property_id: r.property_id,
+          }));
+        })()
+      : rowsIn(td.tickler).filter(r =>
+          /^move.?in$/i.test(String(r.event || '').trim()) &&
+          r.move_in_date && String(r.move_in_date).slice(0, 10) >= qFrom && String(r.move_in_date).slice(0, 10) <= qTo
+        );
     const wos = rowsIn(td.workOrders);
     const addDays = (isoD, n) => {
       const d = new Date(isoD + 'T00:00:00'); d.setDate(d.getDate() + n);
@@ -238,13 +291,15 @@ function computeTeamKpis(td, groupId) {
       id: 'newTenancyWos',
       label: 'Work orders in first 30 days',
       desc: 'New move-ins this quarter with any work order within 30 days',
-      source: 'tenant_tickler × work_orders (matched by occupancy/unit)',
+      source: retro ? 'tenant_directory × work_orders (matched by occupancy/unit)' : 'tenant_tickler × work_orders (matched by occupancy/unit)',
       target: 0, dir: 'lte', fmtKind: 'count',
       targetLabel: '0',
       actual,
-      denomNote: moveIns.length > 0 ? `of ${moveIns.length} move-ins this quarter` : 'no move-ins yet this quarter',
+      denomNote: moveIns.length > 0
+        ? `of ${moveIns.length} move-ins${retro ? ' on record (current tenants)' : ' this quarter'}`
+        : (retro ? 'no move-ins on record for this period' : 'no move-ins yet this quarter'),
       detail: {
-        note: `${flagged.length} of ${moveIns.length} move-ins had a work order within 30 days`,
+        note: `${flagged.length} of ${moveIns.length} move-ins had a work order within 30 days${retro ? ' (rebuilt from tenant records — tenants who have since left are not counted)' : ''}`,
         columns: ['Tenant', 'Property', 'Move-in', 'First WO', 'WO description'],
         rows: flagged.map(({ mi, hits }) => [
           mi.tenant || '—', mi.property_name || mi.property || '—', String(mi.move_in_date).slice(0, 10),
@@ -255,7 +310,9 @@ function computeTeamKpis(td, groupId) {
   }
 
   /* 5 — Lease renewals decided before expiration */
-  {
+  if (retro) {
+    kpis.push(retroStub('renewals', 'lease_expirations'));
+  } else {
     const today = new Date().toISOString().slice(0, 10);
     const in60 = (() => { const d = new Date(); d.setDate(d.getDate() + 60); return d.toISOString().slice(0, 10); })();
     // Leases already renewed get a new expiry ~12 months out and naturally
@@ -321,16 +378,25 @@ function useTeamData(unlocked) {
           unitTurns:   A.fetchReport('unit_turn_detail', {}),
           leaseExp:    A.fetchReport('lease_expirations', {}),
           tickler:     A.fetchReport('tenant_tickler', { from_date: qFrom, to_date: qTo }),
+          // tenant_directory: move_in dates for every current/notice tenant —
+          // the only way to rebuild past quarters' move-ins (the tickler
+          // ignores date params and only shows the current window).
+          tenantDir:   A.fetchReport('tenant_directory', {}),
           // A WO counts against the first-30-days KPI no matter what state it
-          // ended up in, so we need every WO created this quarter. The report
+          // ended up in, so we need every WO created this year. The report
           // ignores from/to date params and status_date=all across ALL
           // statuses is ~49k rows — too heavy. Complete coverage without the
           // weight: (a) every ACTIVE WO with status_date=all (small set), and
-          // (b) closed WOs in the default 3-month status-date window — a WO
-          // created this quarter that's now closed was closed this quarter,
-          // so its status date is always inside that window.
+          // (b) closed WOs with a status-date window from Jan 1 — a WO
+          // created this year that's now closed was closed this year, so its
+          // status date is always inside that window.
           workOrdersActive: A.fetchReport('work_orders', { work_order_statuses: '0,1,2,9,3,6,8,12', status_date: 'all' }),
-          workOrdersClosed: A.fetchReport('work_orders', { work_order_statuses: '4,5,7' }),
+          // Closed WOs with an explicit status-date window back to Jan 1 —
+          // wider than the report's default 3 months, so WOs created (and
+          // closed) in earlier quarters of this year are reconstructable.
+          // MUST stay in sync with server warmCacheOnBoot (cache key = exact
+          // param hash).
+          workOrdersClosed: A.fetchReport('work_orders', { work_order_statuses: '4,5,7', status_date_range_from: `${new Date().getUTCFullYear()}-01-01` }),
         };
         const entries = Object.entries(jobs);
         const settled = await Promise.allSettled(entries.map(([, p]) => p));
@@ -599,44 +665,65 @@ function TeamPerformance() {
   const money = (v) => v == null ? '—' : `$${v.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 
   // ── Period view model ──────────────────────────────────────────────
-  // Current quarter = live QTD numbers; past quarters = frozen snapshots;
-  // full-year views = totals across that year's captured quarters (the
-  // current quarter's snapshot is upserted on load, so this-year totals
-  // include quarter-to-date automatically).
+  // Current quarter = live numbers that keep accumulating as data syncs.
+  // Past quarters of THIS year: use the saved snapshot if one was captured
+  // while that quarter was live; otherwise REBUILD the quarter from
+  // AppFolio's historical records (turns + new-tenancy WOs are fully
+  // reconstructable; point-in-time KPIs are excluded — see computeTeamKpis).
+  // Full-year = every quarter so far combined. Last year: AppFolio's
+  // reports don't reach back far enough to rebuild it.
   const periodNum = /^q[1-4]$/.test(period) ? Number(period.slice(1)) : null;
-  const isLive = periodNum === quarter;
   const snapGroup = (y, q) => {
     const s = (snapshots || []).find(x => x.year === y && x.quarter === q);
     return s?.payload?.groups?.[groupId] || null;
   };
-  const view = (() => {
-    if (isLive) {
-      return result ? {
-        mode: 'live', label: `${quarterLabel(year, quarter)} (current)`,
-        earned: result.earned, possible: result.possible, scorePct: result.scorePct, kpis: result.kpis,
-      } : null;
+  // One quarter of this year → {source, earned, possible, scorePct, kpis}.
+  const quarterView = (q) => {
+    if (q === quarter) {
+      return result ? { source: 'live', ...result } : null;
     }
-    if (periodNum != null) {
-      const g = snapGroup(year, periodNum);
-      if (!g) return { mode: 'empty', label: quarterLabel(year, periodNum) };
+    if (q > quarter) return null;   // hasn't started yet
+    const g = snapGroup(year, q);
+    if (g) {
       const kpis = (g.kpis || []).map(k => ({ ...(KPI_META[k.id] || { label: k.id }), ...k, detail: null }));
       return {
-        mode: 'quarter', label: quarterLabel(year, periodNum),
-        earned: g.earned, possible: g.possible,
+        source: 'snapshot', earned: g.earned, possible: g.possible,
         scorePct: g.possible > 0 ? (g.earned / g.possible) * 100 : null, kpis,
       };
     }
-    const Y = period === 'lastyear' ? year - 1 : year;
-    const rows = (snapshots || [])
-      .filter(s => s.year === Y)
-      .sort((a, b) => a.quarter - b.quarter)
-      .map(s => ({ quarter: s.quarter, g: s.payload?.groups?.[groupId] }))
-      .filter(r => r.g);
-    if (rows.length === 0) return { mode: 'empty', label: `Full year ${Y}` };
-    const earned = rows.reduce((a, r) => a + (r.g.earned || 0), 0);
-    const possible = rows.reduce((a, r) => a + (r.g.possible || 0), 0);
+    if (!td) return null;
+    const r = computeTeamKpis(td, groupId, { retro: true, range: quarterRangeFor(year, q) });
+    return { source: 'retro', ...r };
+  };
+  const view = (() => {
+    if (periodNum != null) {
+      if (periodNum > quarter) {
+        return { mode: 'empty', label: quarterLabel(year, periodNum), reason: 'future' };
+      }
+      const qv = quarterView(periodNum);
+      if (!qv) return null;
+      const label = periodNum === quarter
+        ? `${quarterLabel(year, quarter)} (current)`
+        : qv.source === 'snapshot' ? quarterLabel(year, periodNum)
+        : `${quarterLabel(year, periodNum)} (rebuilt from records)`;
+      return {
+        mode: qv.source === 'live' ? 'live' : qv.source === 'retro' ? 'retro' : 'quarter',
+        label, earned: qv.earned, possible: qv.possible, scorePct: qv.scorePct, kpis: qv.kpis,
+      };
+    }
+    if (period === 'lastyear') {
+      return { mode: 'empty', label: `Full year ${year - 1}`, reason: 'unreachable' };
+    }
+    const rows = [];
+    for (let q = 1; q <= quarter; q++) {
+      const qv = quarterView(q);
+      if (qv && qv.possible > 0) rows.push({ quarter: q, source: qv.source, earned: qv.earned, possible: qv.possible });
+    }
+    if (rows.length === 0) return { mode: 'empty', label: `Full year ${year}` };
+    const earned = rows.reduce((a, r) => a + (r.earned || 0), 0);
+    const possible = rows.reduce((a, r) => a + (r.possible || 0), 0);
     return {
-      mode: 'year', label: `Full year ${Y}`,
+      mode: 'year', label: `Full year ${year}`,
       earned, possible, scorePct: possible > 0 ? (earned / possible) * 100 : null, quarters: rows,
     };
   })();
@@ -716,9 +803,13 @@ function TeamPerformance() {
 
           {view?.mode === 'empty' ? (
             <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '48px 24px', textAlign: 'center', color: 'var(--text-muted)', marginBottom: 18 }}>
-              <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--text)' }}>No data captured for {view.label}</div>
+              <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--text)' }}>
+                {view.reason === 'future' ? `${view.label} hasn't started yet` : `No data available for ${view.label}`}
+              </div>
               <div style={{ fontSize: 13, marginTop: 6 }}>
-                Scores are saved once per quarter starting {quarterLabel(year, quarter)} — past periods before that were never captured.
+                {view.reason === 'future'
+                  ? 'Scores will start accumulating as soon as the quarter begins.'
+                  : 'AppFolio\u2019s reports don\u2019t reach back far enough to rebuild this period — turn history starts mid-2025 and past move-ins can\u2019t be tied to it reliably.'}
               </div>
             </div>
           ) : (
@@ -728,7 +819,7 @@ function TeamPerformance() {
                 <ScoreRing pct={view?.scorePct}/>
                 <div>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                    {view?.mode === 'live' ? 'Quarter-to-date bonus' : view?.mode === 'year' ? 'Year total' : 'Quarter bonus (frozen)'} · {groupObj.label}
+                    {view?.mode === 'live' ? 'Quarter-to-date bonus' : view?.mode === 'year' ? 'Year total' : view?.mode === 'retro' ? 'Quarter bonus (rebuilt)' : 'Quarter bonus (frozen)'} · {groupObj.label}
                   </div>
                   <div style={{ fontSize: 30, fontWeight: 800, marginTop: 4 }}>
                     {money(Math.round(view?.earned || 0))}
@@ -736,7 +827,7 @@ function TeamPerformance() {
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
                     {view?.mode === 'year'
-                      ? `Totals across ${view.quarters.length} captured quarter${view.quarters.length === 1 ? '' : 's'}. Each quarter's max is ${money(TEAM_CFG.maxBonusPerQuarter)}.`
+                      ? `Totals across ${view.quarters.length} quarter${view.quarters.length === 1 ? '' : 's'} so far. Each quarter's max is ${money(TEAM_CFG.maxBonusPerQuarter)}, but rebuilt quarters only score the KPIs that can be reconstructed.`
                       : `Each KPI is worth ${money(slot)}. Best = full, Better = ⅔, Good = ⅓, Missed = none. KPIs with no data are excluded from the scoreable total.`}
                   </div>
                 </div>
@@ -759,14 +850,15 @@ function TeamPerformance() {
                     </thead>
                     <tbody>
                       {view.quarters.map(r => {
-                        const pct = r.g.possible > 0 ? (r.g.earned / r.g.possible) * 100 : null;
+                        const pct = r.possible > 0 ? (r.earned / r.possible) * 100 : null;
+                        const tag = r.source === 'live' ? ' (current, still moving)' : r.source === 'retro' ? ' (rebuilt from records)' : '';
                         return (
                           <tr key={r.quarter}>
                             <td style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)', fontWeight: 600 }}>
-                              Q{r.quarter}{r.quarter === quarter && (period !== 'lastyear') ? ' (current, still moving)' : ''}
+                              Q{r.quarter}{tag}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', fontWeight: 700 }}>{money(Math.round(r.g.earned || 0))}</td>
-                            <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{money(r.g.possible || 0)}</td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', fontWeight: 700 }}>{money(Math.round(r.earned || 0))}</td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{money(r.possible || 0)}</td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{pct == null ? '—' : `${pct.toFixed(0)}%`}</td>
                           </tr>
                         );
@@ -813,10 +905,12 @@ function TeamPerformance() {
               <div className="note-strip">
                 <span>
                   {view?.mode === 'live'
-                    ? `Quarter-to-date view — scores move until ${quarterLabel(year, quarter)} closes, then the snapshot freezes. Click any KPI row to see the records behind it. `
+                    ? `Quarter-to-date view — scores keep accumulating as data syncs until ${quarterLabel(year, quarter)} closes. Click any KPI row to see the records behind it. `
                     : view?.mode === 'year'
-                      ? 'Year totals come from each quarter\u2019s saved snapshot; the current quarter keeps moving until it closes. '
-                      : `Frozen snapshot of ${view?.label} — these scores no longer change. Record-level drilldowns are only available for the current quarter. `}
+                      ? 'Year totals combine every quarter so far — rebuilt, saved, and the current one (which keeps moving until it closes). '
+                      : view?.mode === 'retro'
+                        ? `${view?.label} was rebuilt from AppFolio\u2019s historical records: unit turns and new-tenancy work orders can be fully reconstructed, but delinquency, vacancy, and renewals are point-in-time measures with no historical view — they\u2019re excluded from this period\u2019s scoreable total rather than guessed. Click a scored KPI row to see the records behind it. `
+                        : `Saved scores for ${view?.label}, captured while that quarter was live — these no longer change. Record-level drilldowns are only available for the current quarter. `}
                   Sources: delinquency, unit_vacancy, unit_directory, unit_turn_detail, tenant_tickler, work_orders, lease_expirations, property_group_directory.
                 </span>
               </div>

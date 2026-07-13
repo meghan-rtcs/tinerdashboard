@@ -25,12 +25,27 @@ description: Reports that ignore parameters or expose only partial data — veri
   appfolio-renewals.md).
 - `work_order` also IGNORES `from_date`/`to_date` (created-date filtering is
   not possible). `status_date=all` across ALL statuses returns ~49k rows —
-  too heavy for the browser. Complete "every WO created in window ≤3mo"
-  coverage without the weight: fetch ACTIVE statuses (0,1,2,9,3,6,8,12) with
-  status_date=all (small set) PLUS closed statuses (4,5,7) with the default
-  3-month window (a WO created in-window that's now closed was closed
-  in-window, so its status date is inside the default window), then merge
-  deduped by `work_order_id`.
+  too heavy for the browser. Complete "every WO created in window" coverage
+  without the weight: fetch ACTIVE statuses (0,1,2,9,3,6,8,12) with
+  status_date=all (small set) PLUS closed statuses (4,5,7) with an explicit
+  `status_date_range_from` back to the window start (a WO created in-window
+  that's now closed was closed in-window, so its status date is inside the
+  window), then merge deduped by `work_order_id`.
+- `status_date_range_from`/`status_date_range_to` ARE honored (verified live
+  2026-07-13: Jan-1 window returned 3,634 closed WOs vs ~1.9k default). An
+  earlier "ignored" finding was the server proxy not forwarding those params
+  — any new param must be whitelisted in the proxy's body builder, and the
+  proxy caches by exact param hash, so a stale cache entry can mask a param
+  change (bust by varying a param).
+- `tenant_tickler` ignores date params (current window only — no history).
+  To rebuild past move-ins, use `tenant_directory` (`move_in` per tenant,
+  dedupe by `occupancy_id`); caveat: it only lists current/notice tenants,
+  so past move-ins who already left are invisible.
+- Retro-scoring past quarters: only turns + new-tenancy WOs are honestly
+  reconstructable; delinquency/vacancy/renewals are point-in-time with no
+  history — exclude them from past-quarter scoreable totals, never fake them.
+  `unit_turn_detail` history starts ~2025-06, so 2025 and earlier can't be
+  rebuilt.
 
 **How to apply:** before promising any new filter/window on an AppFolio
 report, verify live with a control test (e.g. request "Completed" and check
