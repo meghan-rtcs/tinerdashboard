@@ -1,0 +1,34 @@
+Build a "Team Performance" tab with quarterly bonus scoring, modeled on this setup:
+
+1. Where it lives
+
+The app has a top-level tab bar with three tabs: Dashboard | Team Performance | CEO View. Tabs are plain buttons toggling a tab state variable; each tab renders its own view component. No routing — it's one page.
+The Team Performance tab is additionally gated by its own password prompt (separate from app login). A small centered card asks for a password; on success it sets a sessionStorage flag so it stays unlocked for the browser session only.
+2. Data model (server-side)
+
+A static bonus config file defines the roles and their KPIs. Each role: { id, name, abbrev, maxBonus, kpis: [...] }. Each KPI: { id, name, dataKey, target, direction ('gte'|'lte'), format ('pct'|'days'|'hours'|'count'), sources: ['SystemA', ...], drillKey }. Roles with no KPIs yet are marked placeholder: true with a placeholderNote.
+A team aggregator runs on every data refresh: it pulls each KPI's live actual value from the main dashboard metrics via the dataKey mapping, scores it, computes bonuses, and returns one payload: { quarter: 'Q3', year, quarterLabel: 'Q3 2026', asOf: 'YYYY-MM-DD', roles: [...], trend }.
+3. Scoring & bonus math
+
+Each KPI scores on a 4-tier scale against its target: 3 (green "Best") = met target → full slot payout; 2 (amber "Better") = within 10% of target → ⅔ payout; 1 (coral "Good") = within 20% → ⅓ payout; 0 (red) = missed by >20% → $0. KPIs with no data score null (gray, excluded from the max).
+Per role: slotValue = maxBonus / number of KPIs. Role summary shows totalScore / maxScore (maxScore = 3 × scored KPIs), a scorePct, and a bonus total vs max.
+4. Quarter handling (the important part)
+
+The current quarter is derived from today's date (Q = floor(month/3)+1). The tab header shows "{quarterLabel} · as of {asOf}".
+On every rebuild, the server upserts a snapshot row keyed by (year, quarter) into a team_perf_snapshots table (SQLite/Postgres, JSON payload column). The live current quarter overwrites its own row on each refresh; past quarters are never touched, so they freeze at their end-of-quarter value. Never backfill fake historical quarters — the trend accrues naturally over time.
+A trend builder reads all stored quarters chronologically and produces { quarters: ['Q2 2026', 'Q3 2026', ...], roles: { [roleId]: { scorePct[], bonusTotal[], bonusMax[], kpis: { [kpiId]: { actuals[], scores[], tiers[] } } } } } — one array entry per quarter, null where a quarter has no data for that role/KPI.
+5. UI layout (top to bottom inside the tab)
+
+Quarter header: small uppercase label, e.g. "Q3 2026 · as of 2026-07-13".
+Role selector: a row of pill buttons, one per role (this is the filtering — one role visible at a time). Active pill = dark background, white text; placeholder roles rendered at 50% opacity. Selection is local component state, defaulting to the first role.
+Role header card: role name, subtitle "N accountability KPIs · $X max quarterly bonus", and a circular score ring on the right showing scorePct (ring color: green ≥80%, amber ≥50%, red below).
+Quarterly trend card (hidden for placeholder roles, and per-KPI dots only appear once 2+ quarters exist): mini bar chart, one bar per stored quarter — bar height = scorePct, color by same thresholds, labeled with the % on top, short quarter label ("Q2 '26") and bonus $ below. If only one quarter exists, show an italic note that the trend builds as quarters are captured.
+KPI table: columns KPI | Target | Actual | Score | Payout. Each row: KPI name with small colored source-system badges beneath it, plus a row of tiny per-quarter trend dots (colored by that quarter's tier) once 2+ quarters exist. Target rendered as ≥90% / ≤5d per direction+format. Actual is colored by tier. Score shows a tier badge ("Best · 3"). Rows with a drillKey are clickable and open a drill-down modal showing the underlying records. On mobile the grid collapses to 3 columns (name, actual, payout).
+Bonus calculator bar: "Quarterly bonus estimate", score summary line, and a large dollar total vs max.
+Score legend: the four tiers with their payout formulas.
+Placeholder roles render a single italic card with the placeholder note instead of the table.
+6. Empty states
+
+If the payload hasn't loaded yet: centered italic "Team performance data not yet loaded. Run a sync to populate."
+KPIs with no data show "—" for actual, gray "No data" badge, "—" payout, and don't count against the score.
+A couple of notes for your other project: the quarter snapshot upsert (live current quarter, frozen past quarters) is the piece that makes the trend work with zero manual effort — everything else is just presentation. And the tab-level password is a lightweight session gate, not real security; if the other project needs actual protection, gate it server-side.
