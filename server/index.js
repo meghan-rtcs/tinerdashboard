@@ -264,6 +264,9 @@ async function warmCacheOnBoot() {
   // and the cache key hashes the full param object. Must include it here or
   // every "warm" entry sits unreachable in cache while the user pays cold.
   const PAGINATE = { paginate_results: 'false' };
+  // Team Performance tab quarter window (team.jsx :: quarterRange —
+  // quarter start → today, both as UTC ISO dates, same as the browser).
+  const qStart = new Date(today.getFullYear(), Math.floor(today.getMonth() / 3) * 3, 1);
   const JOBS = [
     // Param-less endpoints
     ['property_directory', { ...PAGINATE }],
@@ -276,6 +279,16 @@ async function warmCacheOnBoot() {
     // Renewal-window endpoints (13mo back → 6mo forward)
     ['lease_expirations',  { ...PAGINATE, ...renewalRng }],
     ['renewal_offers',     { ...PAGINATE, ...renewalRng }],
+    // Team Performance tab shapes (team.jsx :: useTeamData). Cache keys hash
+    // the exact param set, so these MUST match what the browser sends or the
+    // team tab pays ~6 cold AppFolio calls behind the 2.3s throttle.
+    ['property_group_directory', { ...PAGINATE }],
+    ['unit_vacancy',       { ...PAGINATE }],
+    ['delinquency',        { ...PAGINATE }],
+    ['lease_expirations',  { ...PAGINATE }],
+    ['tenant_tickler',     { ...PAGINATE, from_date: iso(qStart), to_date: iso(today) }],
+    ['work_orders',        { ...PAGINATE, work_order_statuses: '0,1,2,9,3,6,8,12', status_date: 'all' }],
+    ['work_orders',        { ...PAGINATE, work_order_statuses: '4,5,7' }],
   ];
 
   console.log('[warm] pre-fetching snapshot reports…');
@@ -736,6 +749,14 @@ async function runDailySnapshot() {
 
 cron.schedule('0 2 * * *', () => {
   runDailySnapshot().catch(err => console.error('[snapshot] failed:', err));
+}, { timezone: 'America/Los_Angeles' });
+
+// Re-warm the cache daily after the snapshot: date-based param shapes (e.g.
+// the team tab's quarter-to-date tickler window) change every day, and a
+// changed param set is a brand-new cache key — without this, the first page
+// load of the day pays cold AppFolio calls behind the 2.3s throttle.
+cron.schedule('30 2 * * *', () => {
+  warmCacheOnBoot().catch(err => console.error('[warm] daily re-warm failed:', err));
 }, { timezone: 'America/Los_Angeles' });
 
 ensureTeamPerfTable().catch(err => console.error('[team] table init failed:', err));
