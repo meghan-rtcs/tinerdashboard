@@ -1209,4 +1209,10 @@ window.TINER_API = {
   computeTrendForPortfolio,
   isActiveProperty,
   activeProperties,
+  // Team Performance tab reuses the exact same exclusion rules the dashboard
+  // applies (non-rev units/properties + inactive properties) so both tabs
+  // always agree on which units count.
+  isNonRevUnit,
+  buildNonRev,
+  buildHiddenPropertyIdSet,
 };

@@ -1,0 +1,674 @@
+/* Tiner Dashboard — Team Performance tab
+ *
+ * Quarterly bonus scoring for Executive Property Managers, filtered by
+ * AppFolio property group. Gated behind its own password (server-verified,
+ * token kept in sessionStorage). Snapshots of each quarter's scores are
+ * upserted server-side so past quarters stay frozen and a trend builds out.
+ *
+ * HONESTY NOTES (each KPI states its data source + proxy in the UI):
+ *  1. Delinquency  — % of occupied units NOT delinquent (delinquency report,
+ *     same scope as the dashboard: current/notice tenants, 3-day move-in grace).
+ *  2. Vacancy      — unrented units ÷ rentable units (unit_vacancy + unit_directory).
+ *  3. Unit turns   — % of turns completed this quarter within 14 days
+ *     (unit_turn_detail.total_days_to_complete).
+ *  4. New-tenancy WOs — move-ins this quarter (tenant_tickler) with any work
+ *     order created within 30 days of move-in (matched by occupancy, else unit).
+ *  5. Renewals     — % of leases expiring in the next 60 days with a decided
+ *     intent (renewed / move-out / MTM) in lease_expirations.
+ */
+
+/* eslint-disable */
+
+const { useState: useStateT, useEffect: useEffectT, useMemo: useMemoT, useCallback: useCallbackT } = React;
+
+const TEAM_CFG = {
+  maxBonusPerQuarter: 1000,   // placeholder — Meghan to confirm final figure
+  roleLabel: 'Executive Property Manager',
+  tokenKey: 'tiner_team_token',
+};
+
+/* ── Quarter helpers ─────────────────────────────────────────────────── */
+
+function currentQuarter() {
+  const now = new Date();
+  const q = Math.floor(now.getMonth() / 3) + 1;
+  return { year: now.getFullYear(), quarter: q };
+}
+function quarterRange() {
+  const now = new Date();
+  const q = Math.floor(now.getMonth() / 3);
+  const iso = (d) => d.toISOString().slice(0, 10);
+  return { from: iso(new Date(now.getFullYear(), q * 3, 1)), to: iso(now) };
+}
+function quarterLabel(y, q) { return `Q${q} ${y}`; }
+
+/* ── Team API helpers ────────────────────────────────────────────────── */
+
+function getTeamToken() { return sessionStorage.getItem(TEAM_CFG.tokenKey) || ''; }
+
+async function teamFetch(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: {
+      'Accept': 'application/json',
+      'Content-Type': 'application/json',
+      'X-Team-Token': getTeamToken(),
+      ...(opts.headers || {}),
+    },
+    credentials: 'include',
+  });
+  if (res.status === 401) {
+    sessionStorage.removeItem(TEAM_CFG.tokenKey);
+    const err = new Error('unauthorized');
+    err.unauthorized = true;
+    throw err;
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `${path} → ${res.status}`);
+  }
+  return res.json();
+}
+
+/* ── KPI engine ──────────────────────────────────────────────────────── */
+
+// 4-tier scoring. `dir` is 'gte' (higher is better) or 'lte' (lower is better).
+// Percentage KPIs use relative distance from target; the count KPI (target 0)
+// uses absolute steps (0→3, 1→2, 2→1, ≥3→0) since % of zero is undefined.
+function scoreKpi(actual, target, dir, fmtKind) {
+  if (actual == null) return null;               // no data → excluded from scoring
+  if (fmtKind === 'count') {
+    const over = Math.max(0, actual - target);
+    return over === 0 ? 3 : over === 1 ? 2 : over === 2 ? 1 : 0;
+  }
+  const met = dir === 'gte' ? actual >= target : actual <= target;
+  if (met) return 3;
+  const rel = dir === 'gte'
+    ? (target - actual) / Math.max(target, 1e-9)
+    : (actual - target) / Math.max(target, 1e-9);
+  if (rel <= 0.10) return 2;
+  if (rel <= 0.20) return 1;
+  return 0;
+}
+
+const TIER_FRACTION = { 3: 1, 2: 2 / 3, 1: 1 / 3, 0: 0 };
+const TIER_LABEL = { 3: 'Met', 2: 'Close (≤10%)', 1: 'Fair (≤20%)', 0: 'Missed' };
+const TIER_COLOR = { 3: 'var(--good, #1e7d47)', 2: '#b98900', 1: '#c05a1e', 0: 'var(--bad, #9c1d22)' };
+
+function fmtActual(v, kind) {
+  if (v == null) return 'No data';
+  if (kind === 'count') return String(v);
+  return `${v.toFixed(1)}%`;
+}
+
+// Compute the 5 KPIs for one group id ('all' = every property group).
+function computeTeamKpis(td, groupId) {
+  const A = window.TINER_API;
+  const hidden = td.hiddenPropertyIds;
+  const groupSets = td.propertyGroupIdx;   // Map(pid → Set(groupId))
+  const inGroup = (pid) => {
+    const k = String(pid);
+    if (hidden.has(k)) return false;
+    if (groupId === 'all') return true;
+    const s = groupSets.get(k);
+    return !!s && s.has(groupId);
+  };
+  const rowsIn = (raw) => (raw?.results || []).filter(r => inGroup(r.property_id));
+
+  const { from: qFrom, to: qTo } = quarterRange();
+  const kpis = [];
+
+  /* 1 — Delinquency management */
+  {
+    const units = rowsIn(td.units);
+    const vac = rowsIn(td.vacancy);
+    const unrented = vac.filter(u => /Unrented/i.test(u.unit_status || '')).length;
+    const rentedVac = vac.filter(u => /^vacant-rented$/i.test(String(u.unit_status || '').trim())).length;
+    const occupied = Math.max(0, units.length - unrented - rentedVac);
+    const grace = (() => { const d = new Date(); d.setDate(d.getDate() - 3); return d.toISOString().slice(0, 10); })();
+    const delinq = rowsIn(td.delinquency).filter(r =>
+      /^(current|notice)$/i.test(String(r.tenant_status || '').trim()) &&
+      Number(r.delinquent_rent || 0) > 0 &&
+      !(String(r.move_in || '').slice(0, 10) > grace)
+    );
+    const actual = occupied > 0 ? (1 - delinq.length / occupied) * 100 : null;
+    kpis.push({
+      id: 'delinquency',
+      label: 'Delinquency management',
+      desc: '% of occupied units with no delinquent balance',
+      source: 'delinquency + unit_vacancy + unit_directory',
+      target: 99, dir: 'gte', fmtKind: 'pct',
+      targetLabel: '≥ 99%',
+      actual,
+      detail: {
+        note: `${delinq.length} delinquent of ${occupied} occupied units`,
+        columns: ['Tenant', 'Unit', 'Balance', 'Status'],
+        rows: delinq.map(r => [r.name || '—', r.unit || '—', `$${Number(r.delinquent_rent || 0).toLocaleString()}`, r.tenant_status || '—']),
+      },
+    });
+  }
+
+  /* 2 — Vacancy rate */
+  {
+    const units = rowsIn(td.units);
+    const vacRows = rowsIn(td.vacancy).filter(u => /Unrented/i.test(u.unit_status || ''));
+    const actual = units.length > 0 ? (vacRows.length / units.length) * 100 : null;
+    kpis.push({
+      id: 'vacancy',
+      label: 'Vacancy rate',
+      desc: 'Unrented units ÷ rentable units',
+      source: 'unit_vacancy + unit_directory',
+      target: 2, dir: 'lte', fmtKind: 'pct',
+      targetLabel: '≤ 2%',
+      actual,
+      detail: {
+        note: `${vacRows.length} unrented of ${units.length} rentable units`,
+        columns: ['Unit', 'Status', 'Days vacant', 'Rent ready'],
+        rows: vacRows.map(u => [u.unit_name || u.unit || u.unit_address || '—', u.unit_status || '—', String(u.days_vacant || 0), u.rent_ready || '—']),
+      },
+    });
+  }
+
+  /* 3 — Unit turn speed */
+  {
+    const turns = rowsIn(td.unitTurns).filter(r => {
+      if (!r.turn_end_date) return false;
+      const d = String(r.turn_end_date).slice(0, 10);
+      return d >= qFrom && d <= qTo;
+    });
+    const within = turns.filter(r => Number(r.total_days_to_complete || 0) <= 14);
+    const actual = turns.length > 0 ? (within.length / turns.length) * 100 : null;
+    kpis.push({
+      id: 'turns',
+      label: 'Unit turns ≤ 14 days',
+      desc: '% of turns completed this quarter within 14 days',
+      source: 'unit_turn_detail',
+      target: 100, dir: 'gte', fmtKind: 'pct',
+      targetLabel: '100%',
+      actual,
+      detail: {
+        note: `${within.length} of ${turns.length} turns completed ≤ 14 days this quarter`,
+        columns: ['Unit', 'Move-out', 'Completed', 'Days'],
+        rows: turns
+          .slice()
+          .sort((a, b) => Number(b.total_days_to_complete || 0) - Number(a.total_days_to_complete || 0))
+          .map(r => [r.unit || r.property || '—', r.move_out_date || '—', r.turn_end_date || '—', String(r.total_days_to_complete || 0)]),
+      },
+    });
+  }
+
+  /* 4 — Work orders in first 30 days of new tenancy */
+  {
+    const moveIns = rowsIn(td.tickler).filter(r =>
+      /^move.?in$/i.test(String(r.event || '').trim()) &&
+      r.move_in_date && String(r.move_in_date).slice(0, 10) >= qFrom && String(r.move_in_date).slice(0, 10) <= qTo
+    );
+    const wos = rowsIn(td.workOrders);
+    const addDays = (isoD, n) => {
+      const d = new Date(isoD + 'T00:00:00'); d.setDate(d.getDate() + n);
+      return d.toISOString().slice(0, 10);
+    };
+    const flagged = [];
+    for (const mi of moveIns) {
+      const start = String(mi.move_in_date).slice(0, 10);
+      const end = addDays(start, 30);
+      const hits = wos.filter(w => {
+        const created = String(w.created_at || '').slice(0, 10);
+        if (!created || created < start || created > end) return false;
+        if (mi.occupancy_id && w.occupancy_id) return String(w.occupancy_id) === String(mi.occupancy_id);
+        if (mi.unit_id && w.unit_id) return String(w.unit_id) === String(mi.unit_id);
+        return false;
+      });
+      if (hits.length) flagged.push({ mi, hits });
+    }
+    const actual = moveIns.length > 0 ? flagged.length : null;
+    kpis.push({
+      id: 'newTenancyWos',
+      label: 'Work orders in first 30 days',
+      desc: 'New move-ins this quarter with any work order within 30 days',
+      source: 'tenant_tickler × work_orders (matched by occupancy/unit)',
+      target: 0, dir: 'lte', fmtKind: 'count',
+      targetLabel: '0',
+      actual,
+      denomNote: moveIns.length > 0 ? `of ${moveIns.length} move-ins this quarter` : 'no move-ins yet this quarter',
+      detail: {
+        note: `${flagged.length} of ${moveIns.length} move-ins had a work order within 30 days`,
+        columns: ['Tenant', 'Property', 'Move-in', 'First WO', 'WO description'],
+        rows: flagged.map(({ mi, hits }) => [
+          mi.tenant || '—', mi.property_name || mi.property || '—', String(mi.move_in_date).slice(0, 10),
+          String(hits[0].created_at || '').slice(0, 10), (hits[0].service_request_description || hits[0].job_description || '—').slice(0, 80),
+        ]),
+      },
+    });
+  }
+
+  /* 5 — Lease renewals decided before expiration */
+  {
+    const today = new Date().toISOString().slice(0, 10);
+    const in60 = (() => { const d = new Date(); d.setDate(d.getDate() + 60); return d.toISOString().slice(0, 10); })();
+    const expiring = rowsIn(td.leaseExp).filter(r => {
+      const d = String(r.lease_expires || '').slice(0, 10);
+      return d && d >= today && d <= in60;
+    });
+    const isDecided = (r) => !!r.move_out || /renewed/i.test(String(r.status || '')) || /month.to.month/i.test(String(r.lease_expires_month || ''));
+    const decided = expiring.filter(isDecided);
+    const actual = expiring.length > 0 ? (decided.length / expiring.length) * 100 : null;
+    kpis.push({
+      id: 'renewals',
+      label: 'Renewals decided on time',
+      desc: '% of leases expiring in the next 60 days with a decided outcome (renewed, move-out, or month-to-month)',
+      source: 'lease_expirations',
+      target: 100, dir: 'gte', fmtKind: 'pct',
+      targetLabel: '100%',
+      actual,
+      detail: {
+        note: `${decided.length} decided of ${expiring.length} leases expiring in the next 60 days — undecided listed below`,
+        columns: ['Tenant', 'Unit', 'Lease expires', 'Status'],
+        rows: expiring.filter(r => !isDecided(r)).map(r => [r.tenant_name || '—', r.unit || '—', String(r.lease_expires || '').slice(0, 10), r.status || 'Undecided']),
+      },
+    });
+  }
+
+  // Score + payout
+  const slot = TEAM_CFG.maxBonusPerQuarter / kpis.length;
+  let earned = 0, possible = 0;
+  for (const k of kpis) {
+    k.score = scoreKpi(k.actual, k.target, k.dir, k.fmtKind);
+    k.payout = k.score == null ? null : slot * TIER_FRACTION[k.score];
+    if (k.score != null) { earned += k.payout; possible += slot; }
+  }
+  return { kpis, earned, possible, scorePct: possible > 0 ? (earned / possible) * 100 : null };
+}
+
+/* ── Data hook ───────────────────────────────────────────────────────── */
+
+function useTeamData(unlocked) {
+  const [state, setState] = useStateT({ loading: false, error: null, td: null });
+
+  const load = useCallbackT(async () => {
+    if (!unlocked) return;
+    setState(s => ({ ...s, loading: true, error: null }));
+    try {
+      const A = window.TINER_API;
+      const { from: qFrom, to: qTo } = quarterRange();
+      // lease_expirations ignores from/to and returns ~7 months out — fetch plain.
+      const raw = await (async () => {
+        const jobs = {
+          groups:      A.fetchReport('property_group_directory', {}),
+          units:       A.fetchReport('unit_directory', {}),
+          properties:  A.fetchReport('property_directory', {}),
+          vacancy:     A.fetchReport('unit_vacancy', {}),
+          delinquency: A.fetchReport('delinquency', {}),
+          unitTurns:   A.fetchReport('unit_turn_detail', {}),
+          leaseExp:    A.fetchReport('lease_expirations', {}),
+          tickler:     A.fetchReport('tenant_tickler', { from_date: qFrom, to_date: qTo }),
+          // All statuses incl. completed/canceled — a WO counts against the
+          // first-30-days KPI no matter what state it ended up in.
+          workOrders:  A.fetchReport('work_orders', { work_order_statuses: '0,1,2,9,3,6,8,12,4,5,7' }),
+        };
+        const entries = Object.entries(jobs);
+        const settled = await Promise.allSettled(entries.map(([, p]) => p));
+        const out = {};
+        entries.forEach(([k], i) => {
+          if (settled[i].status === 'rejected') throw new Error(`Failed to load ${k}: ${settled[i].reason?.message || settled[i].reason}`);
+          out[k] = settled[i].value;
+        });
+        return out;
+      })();
+
+      const A2 = window.TINER_API;
+      // Same exclusions as the dashboard: non-rev units/properties + inactive.
+      const nonRev = A2.buildNonRev(raw.units, raw.properties);
+      raw.units = { results: (raw.units?.results || []).filter(u => !A2.isNonRevUnit(u)) };
+      const activeProps = { results: (raw.properties?.results || []).filter(p => !nonRev.propertyIds.has(String(p.property_id))) };
+      const hiddenPropertyIds = A2.buildHiddenPropertyIdSet(activeProps);
+      for (const pid of nonRev.propertyIds) hiddenPropertyIds.add(pid);
+
+      // property_id → Set(group ids); plus the group list for the pills.
+      const propertyGroupIdx = new Map();
+      const groupsById = new Map();
+      for (const r of (raw.groups?.results || [])) {
+        const gid = String(r.property_group_id ?? r.group_id ?? '');
+        const gname = r.property_group_name || r.property_group || r.name || `Group ${gid}`;
+        const pid = String(r.property_id ?? '');
+        if (!gid || !pid) continue;
+        if (!groupsById.has(gid)) groupsById.set(gid, { id: gid, label: gname, propertyIds: new Set() });
+        groupsById.get(gid).propertyIds.add(pid);
+        if (!propertyGroupIdx.has(pid)) propertyGroupIdx.set(pid, new Set());
+        propertyGroupIdx.get(pid).add(gid);
+      }
+      const groups = [...groupsById.values()]
+        .map(g => ({ ...g, units: (raw.units.results || []).filter(u => g.propertyIds.has(String(u.property_id)) && !hiddenPropertyIds.has(String(u.property_id))).length }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+
+      setState({
+        loading: false, error: null,
+        td: { ...raw, hiddenPropertyIds, propertyGroupIdx, groups, loadedAt: new Date() },
+      });
+    } catch (err) {
+      console.error('[team] load failed:', err);
+      setState(s => ({ ...s, loading: false, error: err.message || String(err) }));
+    }
+  }, [unlocked]);
+
+  useEffectT(() => { load(); }, [load]);
+  return { ...state, refresh: load };
+}
+
+/* ── UI pieces ───────────────────────────────────────────────────────── */
+
+function TeamGate({ onUnlock }) {
+  const [pw, setPw] = useStateT('');
+  const [err, setErr] = useStateT(null);
+  const [busy, setBusy] = useStateT(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!pw || busy) return;
+    setBusy(true); setErr(null);
+    try {
+      const res = await fetch('/api/team/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ password: pw }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || 'Incorrect password.');
+      sessionStorage.setItem(TEAM_CFG.tokenKey, body.token);
+      onUnlock();
+    } catch (e2) {
+      setErr(e2.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 60 }}>
+      <form onSubmit={submit} style={{
+        background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14,
+        padding: '32px 30px', width: '100%', maxWidth: 380, boxShadow: '0 10px 40px rgba(0,0,0,.05)',
+      }}>
+        <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 4 }}>Team Performance</div>
+        <div style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 18 }}>
+          This area contains bonus scoring and is protected by its own password.
+        </div>
+        {err && (
+          <div style={{ background: 'rgba(156,29,34,0.06)', color: 'var(--bad, #9c1d22)', border: '1px solid rgba(156,29,34,0.25)', borderRadius: 8, padding: '8px 11px', fontSize: 13, marginBottom: 12 }}>
+            {err}
+          </div>
+        )}
+        <label style={{ display: 'block', fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>Team password</label>
+        <input
+          type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus
+          style={{ width: '100%', boxSizing: 'border-box', padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 9, fontSize: 15 }}
+        />
+        <button type="submit" disabled={busy} className="toolbar-btn primary" style={{ width: '100%', marginTop: 14, justifyContent: 'center', padding: '10px 12px' }}>
+          {busy ? 'Checking…' : 'Unlock'}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function ScoreRing({ pct }) {
+  const r = 52, c = 2 * Math.PI * r;
+  const v = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+  const col = pct == null ? 'var(--border)' : v >= 90 ? TIER_COLOR[3] : v >= 60 ? TIER_COLOR[2] : v >= 30 ? TIER_COLOR[1] : TIER_COLOR[0];
+  return (
+    <svg width="130" height="130" viewBox="0 0 130 130">
+      <circle cx="65" cy="65" r={r} fill="none" stroke="var(--surface-alt, #f0efec)" strokeWidth="12"/>
+      <circle cx="65" cy="65" r={r} fill="none" stroke={col} strokeWidth="12" strokeLinecap="round"
+        strokeDasharray={`${(v / 100) * c} ${c}`} transform="rotate(-90 65 65)"/>
+      <text x="65" y="62" textAnchor="middle" style={{ fontSize: 24, fontWeight: 700, fill: 'var(--text)' }}>
+        {pct == null ? '—' : `${Math.round(v)}%`}
+      </text>
+      <text x="65" y="82" textAnchor="middle" style={{ fontSize: 10, fill: 'var(--text-muted)', letterSpacing: '0.08em' }}>
+        SCORE
+      </text>
+    </svg>
+  );
+}
+
+function TierBadge({ score }) {
+  if (score == null) {
+    return <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', background: 'var(--surface-alt, #f0efec)', borderRadius: 20, padding: '3px 10px' }}>No data</span>;
+  }
+  return (
+    <span style={{ fontSize: 11, fontWeight: 700, color: '#fff', background: TIER_COLOR[score], borderRadius: 20, padding: '3px 10px', whiteSpace: 'nowrap' }}>
+      {score} · {TIER_LABEL[score]}
+    </span>
+  );
+}
+
+function TeamDrillModal({ kpi, onClose }) {
+  if (!kpi) return null;
+  return (
+    <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 90, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: 'var(--surface, #fff)', borderRadius: 14, maxWidth: 760, width: '100%', maxHeight: '80vh', overflow: 'auto', padding: '22px 24px', boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 16 }}>{kpi.label}</div>
+            <div style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 2 }}>{kpi.detail.note}</div>
+            <div style={{ color: 'var(--text-muted)', fontSize: 11, marginTop: 4 }}>Source: {kpi.source}</div>
+          </div>
+          <button className="toolbar-btn" onClick={onClose}>Close</button>
+        </div>
+        {kpi.detail.rows.length === 0 ? (
+          <div style={{ padding: '30px 0', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>Nothing to show — no records behind this number.</div>
+        ) : (
+          <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 16, fontSize: 13 }}>
+            <thead>
+              <tr>
+                {kpi.detail.columns.map(c => (
+                  <th key={c} style={{ textAlign: 'left', padding: '6px 8px', borderBottom: '1px solid var(--border)', color: 'var(--text-muted)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.06em' }}>{c}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {kpi.detail.rows.map((r, i) => (
+                <tr key={i}>
+                  {r.map((cell, j) => (
+                    <td key={j} style={{ padding: '7px 8px', borderBottom: '1px solid var(--border)' }}>{cell}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function QuarterTrend({ snapshots, groupId }) {
+  const pts = (snapshots || []).map(s => {
+    const g = s.payload?.groups?.[groupId];
+    return { label: quarterLabel(s.year, s.quarter), pct: g && g.possible > 0 ? (g.earned / g.possible) * 100 : null };
+  }).filter(p => p.pct != null);
+  if (pts.length === 0) {
+    return <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>Trend builds as quarters are captured — this quarter is the first data point.</div>;
+  }
+  const max = 100;
+  return (
+    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 14, height: 90 }}>
+      {pts.slice(-8).map((p, i) => (
+        <div key={i} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+          <div style={{ fontSize: 11, fontWeight: 600 }}>{Math.round(p.pct)}%</div>
+          <div style={{ width: 34, height: Math.max(4, (p.pct / max) * 60), background: 'var(--tiner-red, #9c1d22)', borderRadius: 4, opacity: 0.85 }}/>
+          <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{p.label}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ── Main tab component ──────────────────────────────────────────────── */
+
+function TeamPerformance() {
+  const [unlocked, setUnlocked] = useStateT(() => !!getTeamToken());
+  const [groupId, setGroupId] = useStateT('all');
+  const [drill, setDrill] = useStateT(null);
+  const [snapshots, setSnapshots] = useStateT(null);
+  const { loading, error, td, refresh } = useTeamData(unlocked);
+
+  const { year, quarter } = currentQuarter();
+  const qKey = `${year}-Q${quarter}`;
+
+  // Results for the selected group + the full per-group payload for snapshots.
+  const result = useMemoT(() => (td ? computeTeamKpis(td, groupId) : null), [td, groupId]);
+  const allPayload = useMemoT(() => {
+    if (!td) return null;
+    const groups = {};
+    for (const g of [{ id: 'all', label: 'All groups' }, ...td.groups]) {
+      const r = computeTeamKpis(td, g.id);
+      groups[g.id] = {
+        label: g.label,
+        earned: Math.round(r.earned * 100) / 100,
+        possible: r.possible,
+        kpis: r.kpis.map(k => ({ id: k.id, actual: k.actual == null ? null : Math.round(k.actual * 100) / 100, score: k.score, payout: k.payout == null ? null : Math.round(k.payout * 100) / 100 })),
+      };
+    }
+    return { computed_at: new Date().toISOString(), max_bonus: TEAM_CFG.maxBonusPerQuarter, role: TEAM_CFG.roleLabel, groups };
+  }, [td]);
+
+  // Upsert this quarter's snapshot + pull the trend whenever fresh data lands.
+  useEffectT(() => {
+    if (!unlocked || !allPayload) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        await teamFetch('/api/team/snapshot', { method: 'POST', body: JSON.stringify({ payload: allPayload }) });
+        const r = await teamFetch('/api/team/snapshots');
+        if (!cancelled) setSnapshots(r.snapshots || []);
+      } catch (e) {
+        if (e.unauthorized) { if (!cancelled) setUnlocked(false); return; }
+        console.warn('[team] snapshot sync failed:', e.message);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [unlocked, allPayload]);
+
+  if (!unlocked) return <TeamGate onUnlock={() => setUnlocked(true)}/>;
+
+  const groupObj = groupId === 'all' ? { label: 'All groups' } : (td?.groups.find(g => g.id === groupId) || { label: '—' });
+  const slot = TEAM_CFG.maxBonusPerQuarter / 5;
+  const money = (v) => v == null ? '—' : `$${v.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+
+  return (
+    <React.Fragment>
+      <div className="page-title-row">
+        <div>
+          <h1 className="page-title">Team Performance — {quarterLabel(year, quarter)}</h1>
+          <p className="page-sub">
+            {TEAM_CFG.roleLabel} · quarterly bonus scoring · max {money(TEAM_CFG.maxBonusPerQuarter)}/quarter (placeholder)
+          </p>
+        </div>
+        <div className="toolbar">
+          <button className="toolbar-btn" onClick={refresh}>Refresh</button>
+          <button className="toolbar-btn" onClick={() => { sessionStorage.removeItem(TEAM_CFG.tokenKey); setUnlocked(false); }}>Lock</button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="hygiene-banner" style={{ borderColor: 'var(--bad)', background: 'rgba(156,29,34,0.04)' }}>
+          <div>
+            <div className="h-title">Could not load team data</div>
+            <div className="h-body">{error}</div>
+          </div>
+          <button className="toolbar-btn" onClick={refresh} style={{ marginLeft: 'auto' }}>Retry</button>
+        </div>
+      )}
+
+      {!td ? (
+        <div style={{ padding: '60px 0', textAlign: 'center', color: 'var(--text-muted)' }}>
+          {loading ? 'Loading team data from AppFolio…' : 'No data.'}
+        </div>
+      ) : (
+        <React.Fragment>
+          {/* Group pills */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '14px 0 18px' }}>
+            {[{ id: 'all', label: 'All groups', units: null }, ...td.groups].map(g => (
+              <button
+                key={g.id}
+                onClick={() => setGroupId(g.id)}
+                style={{
+                  border: '1px solid ' + (groupId === g.id ? 'var(--tiner-red, #9c1d22)' : 'var(--border)'),
+                  background: groupId === g.id ? 'var(--tiner-red, #9c1d22)' : 'var(--surface)',
+                  color: groupId === g.id ? '#fff' : 'var(--text)',
+                  borderRadius: 20, padding: '6px 13px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer',
+                }}
+              >
+                {g.label}{g.units != null ? ` · ${g.units}` : ''}
+              </button>
+            ))}
+          </div>
+
+          {/* Score + bonus + trend row */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr 1.2fr', gap: 18, alignItems: 'center', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '18px 22px', marginBottom: 18 }}>
+            <ScoreRing pct={result?.scorePct}/>
+            <div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>Quarter-to-date bonus · {groupObj.label}</div>
+              <div style={{ fontSize: 30, fontWeight: 800, marginTop: 4 }}>
+                {money(Math.round(result?.earned || 0))}
+                <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-muted)' }}> / {money(result?.possible || 0)} scoreable</span>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                Each KPI is worth {money(slot)}. Score 3 = full, 2 = ⅔, 1 = ⅓, 0 = none. KPIs with no data are excluded from the scoreable total.
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>Quarterly trend</div>
+              <QuarterTrend snapshots={snapshots} groupId={groupId}/>
+            </div>
+          </div>
+
+          {/* KPI table */}
+          <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, overflow: 'hidden', marginBottom: 18 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5 }}>
+              <thead>
+                <tr style={{ background: 'var(--surface-alt, #faf9f7)' }}>
+                  {['KPI', 'Target', 'Actual', 'Score', 'Payout'].map(h => (
+                    <th key={h} style={{ textAlign: h === 'KPI' ? 'left' : 'right', padding: '10px 16px', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)', borderBottom: '1px solid var(--border)' }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {result.kpis.map(k => (
+                  <tr key={k.id} onClick={() => setDrill(k)} style={{ cursor: 'pointer' }}
+                      onMouseEnter={(e) => e.currentTarget.style.background = 'var(--surface-alt, #faf9f7)'}
+                      onMouseLeave={(e) => e.currentTarget.style.background = ''}>
+                    <td style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
+                      <div style={{ fontWeight: 600 }}>{k.label}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{k.desc}</div>
+                    </td>
+                    <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap' }}>{k.targetLabel}</td>
+                    <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap', fontWeight: 700 }}>
+                      {fmtActual(k.actual, k.fmtKind)}
+                      {k.denomNote && <div style={{ fontSize: 11, fontWeight: 400, color: 'var(--text-muted)' }}>{k.denomNote}</div>}
+                    </td>
+                    <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}><TierBadge score={k.score}/></td>
+                    <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap', fontWeight: 600 }}>
+                      {k.payout == null ? '—' : money(Math.round(k.payout))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="note-strip">
+            <span>
+              Quarter-to-date view — scores move until {quarterLabel(year, quarter)} closes, then the snapshot freezes.
+              Click any KPI row to see the records behind it. Sources: delinquency, unit_vacancy, unit_directory, unit_turn_detail, tenant_tickler, work_orders, lease_expirations, property_group_directory.
+            </span>
+          </div>
+        </React.Fragment>
+      )}
+
+      <TeamDrillModal kpi={drill} onClose={() => setDrill(null)}/>
+      {loading && td && <div style={{ position: 'fixed', bottom: 18, right: 18, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 12px', fontSize: 12, color: 'var(--text-muted)', zIndex: 60 }}>Refreshing…</div>}
+    </React.Fragment>
+  );
+}
+
+window.TINER_TEAM = { TeamPerformance, computeTeamKpis };

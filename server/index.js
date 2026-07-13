@@ -67,6 +67,7 @@ const REPORT_MAP = {
   tenant_directory:     'tenant_directory',
   tenant_tickler:       'tenant_tickler',
   rental_applications:  'rental_applications',
+  property_group_directory: 'property_group_directory',
 };
 const ALLOWED_REPORTS = new Set(Object.keys(REPORT_MAP));
 
@@ -464,6 +465,114 @@ function requireAuth(req, res, next) {
 // Everything registered below this line requires a valid session.
 app.use(requireAuth);
 
+// ── Team Performance: separate password gate + quarterly snapshots ────────
+// The tab has its own password (TEAM_PERFORMANCE_PASSWORD). Verification is
+// server-side: a successful login returns a short-lived signed token which
+// the frontend keeps in sessionStorage and sends on every /api/team request.
+const TEAM_PASSWORD = process.env.TEAM_PERFORMANCE_PASSWORD || '';
+const TEAM_TTL_MS = 12 * 60 * 60 * 1000;  // browser-session-ish: 12h max
+
+function signTeam(payload) {
+  return crypto.createHmac('sha256', SESSION_SECRET).update('team.' + payload).digest('hex');
+}
+function makeTeamToken() {
+  const exp = String(Date.now() + TEAM_TTL_MS);
+  return `${exp}.${signTeam(exp)}`;
+}
+function verifyTeamToken(token) {
+  if (!token) return false;
+  const dot = token.lastIndexOf('.');
+  if (dot < 0) return false;
+  const payload = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const expected = signTeam(payload);
+  if (sig.length !== expected.length) return false;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
+  const exp = parseInt(payload, 10);
+  return Number.isFinite(exp) && exp > Date.now();
+}
+
+app.post('/api/team/login', express.json(), (req, res) => {
+  if (!TEAM_PASSWORD) {
+    return res.status(503).json({ error: 'Team access is not configured. Set TEAM_PERFORMANCE_PASSWORD.' });
+  }
+  const ip = 'team:' + (req.ip || 'unknown');  // reuse the login throttle, separate bucket
+  if (loginLockRemaining(ip) > 0) {
+    return res.status(429).json({ error: 'Too many attempts. Please wait and try again.' });
+  }
+  const provided = Buffer.from(String((req.body && req.body.password) || ''));
+  const expected = Buffer.from(TEAM_PASSWORD);
+  const ok = provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+  if (!ok) {
+    recordLoginFail(ip);
+    console.warn(`[team] failed team login from ${req.ip}`);
+    return res.status(401).json({ error: 'Incorrect password.' });
+  }
+  clearLoginFails(ip);
+  res.json({ ok: true, token: makeTeamToken() });
+});
+
+function requireTeam(req, res, next) {
+  if (!TEAM_PASSWORD) {
+    return res.status(503).json({ error: 'Team access is not configured. Set TEAM_PERFORMANCE_PASSWORD.' });
+  }
+  if (verifyTeamToken(req.get('X-Team-Token'))) return next();
+  return res.status(401).json({ error: 'Team authorization required.' });
+}
+
+// Quarter derivation is SERVER-side (America/Los_Angeles) so a client can only
+// ever upsert the live current quarter — past quarters are frozen forever.
+function currentQuarterLA() {
+  const [y, m] = todayInLA().split('-').map(Number);
+  return { year: y, quarter: Math.floor((m - 1) / 3) + 1 };
+}
+
+async function ensureTeamPerfTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS team_perf_snapshots (
+      year       INT NOT NULL,
+      quarter    INT NOT NULL,
+      payload    JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (year, quarter)
+    )
+  `);
+}
+
+app.post('/api/team/snapshot', requireTeam, express.json({ limit: '2mb' }), async (req, res) => {
+  try {
+    const payload = req.body && req.body.payload;
+    if (!payload || typeof payload !== 'object') {
+      return res.status(400).json({ error: 'payload (object) is required' });
+    }
+    const { year, quarter } = currentQuarterLA();
+    await pool.query(
+      `INSERT INTO team_perf_snapshots (year, quarter, payload, updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (year, quarter) DO UPDATE
+       SET payload = EXCLUDED.payload, updated_at = NOW()`,
+      [year, quarter, payload]
+    );
+    res.json({ ok: true, year, quarter });
+  } catch (err) {
+    console.error('[team snapshot] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/team/snapshots', requireTeam, async (_req, res) => {
+  try {
+    const r = await pool.query(
+      `SELECT year, quarter, payload, updated_at FROM team_perf_snapshots
+       ORDER BY year ASC, quarter ASC`
+    );
+    res.json({ snapshots: r.rows });
+  } catch (err) {
+    console.error('[team snapshots] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/appfolio/:report', async (req, res) => {
   const { report } = req.params;
   if (!ALLOWED_REPORTS.has(report)) {
@@ -628,6 +737,8 @@ async function runDailySnapshot() {
 cron.schedule('0 2 * * *', () => {
   runDailySnapshot().catch(err => console.error('[snapshot] failed:', err));
 }, { timezone: 'America/Los_Angeles' });
+
+ensureTeamPerfTable().catch(err => console.error('[team] table init failed:', err));
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Tiner Dashboard server listening on http://0.0.0.0:${PORT}`);

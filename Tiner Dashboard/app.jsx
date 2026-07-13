@@ -165,6 +165,7 @@ function EmptyState({ loading, error }) {
 function App() {
   const [tweaks, setTweak] = useTweaks(TWEAKS_DEFAULTS);
   const [drawer, setDrawer] = useStateA({ open: false, kind: null, filter: null });
+  const [tab, setTab] = useStateA('dashboard');
 
   const portfolioId = tweaks.portfolio || 'all';
   const rangeKey = window.TINER_DATA.RANGES[tweaks.rangeKey] ? tweaks.rangeKey : 'current_month';
@@ -255,6 +256,33 @@ function App() {
         </div>
       </header>
 
+      {/* Tab bar */}
+      <div style={{
+        display: 'flex', gap: 4, padding: '0 32px',
+        background: 'var(--surface)', borderBottom: '1px solid var(--border)',
+      }}>
+        {[['dashboard', 'Dashboard'], ['team', 'Team Performance']].map(([id, label]) => (
+          <button
+            key={id}
+            onClick={() => setTab(id)}
+            style={{
+              border: 'none', background: 'transparent', cursor: 'pointer',
+              padding: '11px 16px', fontSize: 13.5, fontWeight: 600,
+              color: tab === id ? 'var(--tiner-red)' : 'var(--text-muted)',
+              borderBottom: tab === id ? '2px solid var(--tiner-red)' : '2px solid transparent',
+              marginBottom: -1,
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'team' ? (
+        <main className="main">
+          <TeamPerformance/>
+        </main>
+      ) : (
       <main className="main">
         <div className="page-title-row">
           <div>
@@ -332,6 +360,7 @@ function App() {
           }
         </div>
       </main>
+      )}
 
       <Drawer
         open={drawer.open}
