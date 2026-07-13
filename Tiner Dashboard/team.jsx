@@ -825,10 +825,23 @@ function TeamPerformance() {
                     {money(Math.round(view?.earned || 0))}
                     <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-muted)' }}> / {money(view?.possible || 0)} scoreable</span>
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                  <div style={{ fontSize: 13.5, color: 'var(--text-muted)', marginTop: 8 }}>
                     {view?.mode === 'year'
                       ? `Totals across ${view.quarters.length} quarter${view.quarters.length === 1 ? '' : 's'} so far. Each quarter's max is ${money(TEAM_CFG.maxBonusPerQuarter)}, but rebuilt quarters only score the KPIs that can be reconstructed.`
-                      : `Each KPI is worth ${money(slot)}. Best = full, Better = ⅔, Good = ⅓, Missed = none. KPIs with no data are excluded from the scoreable total.`}
+                      : (
+                        <React.Fragment>
+                          <span>Each KPI is worth <strong style={{ color: 'var(--text)' }}>{money(slot)}</strong>.</span>
+                          <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginLeft: 8, verticalAlign: 'middle' }}>
+                            {[[3, 'full'], [2, '⅔'], [1, '⅓'], [0, 'none']].map(([tier, frac]) => (
+                              <span key={tier} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}>
+                                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#fff', background: TIER_COLOR[tier], borderRadius: 20, padding: '2px 9px' }}>{TIER_LABEL[tier]}</span>
+                                <span style={{ fontWeight: 600, color: 'var(--text)' }}>= {frac}</span>
+                              </span>
+                            ))}
+                          </span>
+                          <div style={{ marginTop: 5 }}>KPIs with no data are excluded from the scoreable total.</div>
+                        </React.Fragment>
+                      )}
                   </div>
                 </div>
                 <div>
