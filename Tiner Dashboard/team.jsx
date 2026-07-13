@@ -92,8 +92,9 @@ function scoreKpi(actual, target, dir, fmtKind) {
 }
 
 const TIER_FRACTION = { 3: 1, 2: 2 / 3, 1: 1 / 3, 0: 0 };
-const TIER_LABEL = { 3: 'Met', 2: 'Close (≤10%)', 1: 'Fair (≤20%)', 0: 'Missed' };
-const TIER_COLOR = { 3: 'var(--good, #1e7d47)', 2: '#b98900', 1: '#c05a1e', 0: 'var(--bad, #9c1d22)' };
+// Tiers (best → worst): Best / Better / Good / Missed → green / yellow / orange / red.
+const TIER_LABEL = { 3: 'Best', 2: 'Better', 1: 'Good', 0: 'Missed' };
+const TIER_COLOR = { 3: '#1e7d47', 2: '#c9a400', 1: '#d97a1f', 0: '#c0392b' };
 
 function fmtActual(v, kind) {
   if (v == null) return 'No data';
@@ -461,7 +462,7 @@ function TierBadge({ score }) {
   }
   return (
     <span style={{ fontSize: 11, fontWeight: 700, color: '#fff', background: TIER_COLOR[score], borderRadius: 20, padding: '3px 10px', whiteSpace: 'nowrap' }}>
-      {score} · {TIER_LABEL[score]}
+      {TIER_LABEL[score]}
     </span>
   );
 }
@@ -644,7 +645,7 @@ function TeamPerformance() {
                 <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-muted)' }}> / {money(result?.possible || 0)} scoreable</span>
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
-                Each KPI is worth {money(slot)}. Score 3 = full, 2 = ⅔, 1 = ⅓, 0 = none. KPIs with no data are excluded from the scoreable total.
+                Each KPI is worth {money(slot)}. Best = full, Better = ⅔, Good = ⅓, Missed = none. KPIs with no data are excluded from the scoreable total.
               </div>
             </div>
             <div>
