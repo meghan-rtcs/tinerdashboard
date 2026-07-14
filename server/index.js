@@ -68,6 +68,7 @@ const REPORT_MAP = {
   tenant_tickler:       'tenant_tickler',
   rental_applications:  'rental_applications',
   property_group_directory: 'property_group_directory',
+  general_ledger:       'general_ledger',
 };
 const ALLOWED_REPORTS = new Set(Object.keys(REPORT_MAP));
 
@@ -94,6 +95,17 @@ function buildV2Body(params) {
   // window) — used by the Team tab to reach closed WOs from earlier quarters.
   if (params.status_date_range_from) body.status_date_range_from = String(params.status_date_range_from);
   if (params.status_date_range_to)   body.status_date_range_to = String(params.status_date_range_to);
+
+  // general_ledger: posted-date window + GL account filter (verified live
+  // 2026-07-13 — from_date/to_date are IGNORED by this report, but
+  // posted_on_from/to and gl_account_ids work; the account filter shrinks
+  // the response from ~27 MB to a few hundred KB).
+  if (params.posted_on_from) body.posted_on_from = String(params.posted_on_from);
+  if (params.posted_on_to)   body.posted_on_to = String(params.posted_on_to);
+  if (params.gl_account_ids) {
+    body.gl_account_ids = String(params.gl_account_ids)
+      .split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n));
+  }
 
   const groupId = params.property_group_id;
   if (groupId && groupId !== 'all') {
@@ -296,6 +308,10 @@ async function warmCacheOnBoot() {
     // Closed WOs: explicit status window back to Jan 1 (UTC year, matching
     // the browser) so past quarters of this year are reconstructable.
     ['work_orders',        { ...PAGINATE, work_order_statuses: '4,5,7', status_date_range_from: `${today.getUTCFullYear()}-01-01` }],
+    // General ledger fee accounts for the 4% EPM commission (team.jsx ::
+    // COMMISSION_CFG — window = Jan 1 of LAST year so full-last-year
+    // commission is viewable). Account ids must match the browser exactly.
+    ['general_ledger',     { ...PAGINATE, posted_on_from: `${today.getUTCFullYear() - 1}-01-01`, gl_account_ids: '25,23,57,106,114' }],
   ];
 
   console.log('[warm] pre-fetching snapshot reports…');

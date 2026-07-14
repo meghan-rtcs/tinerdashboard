@@ -47,6 +47,11 @@ description: Reports that ignore parameters or expose only partial data — veri
   `unit_turn_detail` history starts ~2025-06, so 2025 and earlier can't be
   rebuilt.
 
+- `general_ledger` IGNORES `from_date`/`to_date` but HONORS `posted_on_from`/
+  `posted_on_to` and `gl_account_ids` (array of numeric chart_of_accounts ids)
+  — the account filter shrinks ~27 MB to a few hundred KB. Ledger is fully
+  historical (reaches back ≥2025), so past-period money is always rebuildable.
+
 **How to apply:** before promising any new filter/window on an AppFolio
 report, verify live with a control test (e.g. request "Completed" and check
 the response actually changes). Params are silently ignored, never rejected.
