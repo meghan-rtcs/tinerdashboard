@@ -26,8 +26,10 @@ const TEAM_CFG = {
   tokenKey: 'tiner_team_token',
 };
 
-// EPM bonus = 4% of quarterly fee revenue from these GL accounts. KPI scores
-// are a performance report card — they do NOT change the bonus amount.
+// EPM bonus pool = 4% of quarterly fee revenue from these GL accounts.
+// Each KPI that fully hits its target (Best tier, score 3) unlocks an equal
+// share of that commission — e.g. hit 3 of 5 targets → 3/5 of the 4%.
+// KPIs with no data are excluded from the share denominator.
 // Income accounts: revenue = credits − debits. Expense accounts live on the
 // PROPERTY's books (owner pays the fee), so from the management company's
 // side revenue = debits − credits.
@@ -406,6 +408,16 @@ function computeCommission(td, groupId, range) {
   return { feeTotal, commission: feeTotal * COMMISSION_CFG.rate, categories };
 }
 
+// KPI gate: each KPI that fully hits its target (score 3 = Best) unlocks an
+// equal share of the commission. KPIs with no data are excluded entirely.
+// Returns {hits, eligible, share} — share is null when nothing is scoreable
+// (e.g. last year, where KPI history doesn't exist).
+function kpiGate(kpis) {
+  const eligible = (kpis || []).filter(k => k.score != null);
+  const hits = eligible.filter(k => k.score === 3).length;
+  return { hits, eligible: eligible.length, share: eligible.length ? hits / eligible.length : null };
+}
+
 /* ── Data hook ───────────────────────────────────────────────────────── */
 
 function useTeamData(unlocked) {
@@ -762,28 +774,34 @@ function TeamPerformance() {
         ? `${quarterLabel(year, quarter)} (current)`
         : qv.source === 'snapshot' ? quarterLabel(year, periodNum)
         : `${quarterLabel(year, periodNum)} (KPIs rebuilt from records)`;
+      const commission = commissionFor(year, periodNum);
+      const gate = kpiGate(qv.kpis);
       return {
         mode: qv.source === 'live' ? 'live' : qv.source === 'retro' ? 'retro' : 'quarter',
         label, scorePct: qv.scorePct, kpis: qv.kpis,
-        commission: commissionFor(year, periodNum),
+        commission, gate,
+        bonus: commission && gate.share != null ? commission.commission * gate.share : null,
       };
     }
-    // Year views: commission per quarter from the ledger; KPI score where
-    // available (this year only — no honest KPI history for last year).
+    // Year views: commission per quarter from the ledger; the KPI gate needs
+    // scores, which only exist for this year (no honest KPI history earlier).
     const Y = period === 'lastyear' ? year - 1 : year;
     const lastQ = Y === year ? quarter : 4;
     const rows = [];
     for (let q = 1; q <= lastQ; q++) {
       const com = commissionFor(Y, q);
       const qv = Y === year ? quarterView(q) : null;
+      const gate = qv ? kpiGate(qv.kpis) : { hits: 0, eligible: 0, share: null };
       rows.push({
         quarter: q, source: qv ? qv.source : null,
         scorePct: qv ? qv.scorePct : null,
-        commission: com,
+        commission: com, gate,
+        bonus: com && gate.share != null ? com.commission * gate.share : null,
       });
     }
     const totalCommission = rows.reduce((a, r) => a + (r.commission?.commission || 0), 0);
     const totalFees = rows.reduce((a, r) => a + (r.commission?.feeTotal || 0), 0);
+    const bonusRows = rows.filter(r => r.bonus != null);
     const catTotals = new Map();
     for (const r of rows) for (const c of (r.commission?.categories || [])) {
       catTotals.set(c.label, (catTotals.get(c.label) || 0) + c.amount);
@@ -792,6 +810,8 @@ function TeamPerformance() {
     return {
       mode: 'year', label: `Full year ${Y}`, quarters: rows,
       scorePct: scored.length ? scored.reduce((a, r) => a + r.scorePct, 0) / scored.length : null,
+      gate: { hits: rows.reduce((a, r) => a + r.gate.hits, 0), eligible: rows.reduce((a, r) => a + r.gate.eligible, 0), share: null },
+      bonus: bonusRows.length ? bonusRows.reduce((a, r) => a + r.bonus, 0) : null,
       commission: {
         commission: totalCommission, feeTotal: totalFees,
         categories: [...catTotals.entries()].map(([label, amount]) => ({ label, amount })),
@@ -805,7 +825,7 @@ function TeamPerformance() {
         <div>
           <h1 className="page-title">Team Performance — {view ? view.label : quarterLabel(year, quarter)}</h1>
           <p className="page-sub">
-            {TEAM_CFG.roleLabel} · bonus = 4% of quarterly fee revenue (late fees, leasing fees, renewal fees, preferred-vendor discounts) · KPIs are a performance report card
+            {TEAM_CFG.roleLabel} · bonus pool = 4% of quarterly fee revenue (late fees, leasing fees, renewal fees, preferred-vendor discounts) · each KPI target hit unlocks an equal share
           </p>
         </div>
         <div className="toolbar">
@@ -890,11 +910,18 @@ function TeamPerformance() {
                 <ScoreRing pct={view?.scorePct}/>
                 <div>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                    {view?.mode === 'live' ? 'Quarter-to-date bonus (4% commission)' : view?.mode === 'year' ? 'Year total bonus (4% commission)' : 'Quarter bonus (4% commission)'} · {groupObj.label}
+                    {view?.mode === 'live' ? 'Quarter-to-date bonus unlocked' : view?.mode === 'year' ? 'Year total bonus unlocked' : 'Quarter bonus unlocked'} · {groupObj.label}
                   </div>
                   <div style={{ fontSize: 30, fontWeight: 800, marginTop: 4 }}>
-                    {view?.commission ? `$${view.commission.commission.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
-                    <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-muted)' }}> = 4% of {money(view?.commission?.feeTotal)} in fees</span>
+                    {view?.bonus != null ? `$${view.bonus.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                    <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-muted)' }}>
+                      {view?.mode === 'year'
+                        ? <React.Fragment> of {money(view?.commission?.commission)} pool ({view?.gate ? `${view.gate.hits} of ${view.gate.eligible}` : '—'} KPI targets hit across quarters)</React.Fragment>
+                        : <React.Fragment> = {view?.gate ? `${view.gate.hits} of ${view.gate.eligible}` : '—'} KPI targets hit × {money(view?.commission?.commission)} pool</React.Fragment>}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
+                    Pool = 4% of {money(view?.commission?.feeTotal)} in fees
                   </div>
                   {view?.commission && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 16px', marginTop: 8, fontSize: 13 }}>
@@ -908,12 +935,7 @@ function TeamPerformance() {
                   )}
                   <div style={{ fontSize: 13.5, color: 'var(--text-muted)', marginTop: 8 }}>
                     <React.Fragment>
-                      <span>KPI scores are a report card — they don't change the bonus.</span>
-                      <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginLeft: 8, verticalAlign: 'middle' }}>
-                        {[3, 2, 1, 0].map(tier => (
-                          <span key={tier} style={{ fontSize: 11.5, fontWeight: 700, color: '#fff', background: TIER_COLOR[tier], borderRadius: 20, padding: '2px 9px' }}>{TIER_LABEL[tier]}</span>
-                        ))}
-                      </span>
+                      <span>Each KPI that fully hits its target (<span style={{ fontSize: 11.5, fontWeight: 700, color: '#fff', background: TIER_COLOR[3], borderRadius: 20, padding: '2px 9px' }}>{TIER_LABEL[3]}</span>) unlocks an equal share of the pool. Lower tiers don't count; KPIs with no data are excluded.</span>
                     </React.Fragment>
                   </div>
                 </div>
@@ -929,7 +951,7 @@ function TeamPerformance() {
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5 }}>
                     <thead>
                       <tr style={{ background: 'var(--surface-alt, #faf9f7)' }}>
-                        {['Quarter', 'Bonus (4%)', 'Fee revenue', 'KPI score'].map(h => (
+                        {['Quarter', 'Bonus unlocked', 'Pool (4%)', 'Fee revenue', 'Targets hit'].map(h => (
                           <th key={h} style={{ textAlign: h === 'Quarter' ? 'left' : 'right', padding: '10px 16px', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)', borderBottom: '1px solid var(--border)' }}>{h}</th>
                         ))}
                       </tr>
@@ -943,10 +965,13 @@ function TeamPerformance() {
                               Q{r.quarter}{tag}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)', fontWeight: 700 }}>
+                              {r.bonus != null ? `$${r.bonus.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                            </td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>
                               {r.commission ? `$${r.commission.commission.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{money(r.commission?.feeTotal)}</td>
-                            <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{r.scorePct == null ? '—' : `${r.scorePct.toFixed(0)}%`}</td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{r.gate.eligible ? `${r.gate.hits} of ${r.gate.eligible}` : '—'}</td>
                           </tr>
                         );
                       })}
@@ -989,12 +1014,12 @@ function TeamPerformance() {
               <div className="note-strip">
                 <span>
                   {view?.mode === 'live'
-                    ? `Quarter-to-date view — the bonus and KPI scores keep accumulating as data syncs until ${quarterLabel(year, quarter)} closes. Click any KPI row to see the records behind it. `
+                    ? `Quarter-to-date view — the bonus pool and KPI scores keep accumulating as data syncs until ${quarterLabel(year, quarter)} closes. Click any KPI row to see the records behind it. `
                     : view?.mode === 'year'
-                      ? 'Year totals combine every quarter — the bonus comes straight from the general ledger for each quarter; KPI scores are shown where available (the current quarter keeps moving until it closes). '
+                      ? 'Year totals combine every quarter — each quarter\u2019s pool comes straight from the general ledger and its unlocked share from that quarter\u2019s KPI targets (the current quarter keeps moving until it closes; quarters with no KPI records show the pool but no unlocked amount). '
                       : view?.mode === 'retro'
-                        ? `The bonus for ${view?.label} comes straight from the general ledger (fully historical). Its KPI report card was rebuilt from AppFolio\u2019s records: unit turns and new-tenancy work orders can be fully reconstructed, but delinquency, vacancy, and renewals are point-in-time measures with no historical view — they\u2019re excluded rather than guessed. Click a scored KPI row to see the records behind it. `
-                        : `The bonus comes straight from the general ledger (fully historical). KPI scores for ${view?.label} were captured while that quarter was live — these no longer change. Record-level drilldowns are only available for the current quarter. `}
+                        ? `The bonus pool for ${view?.label} comes straight from the general ledger (fully historical). Its KPI gate was rebuilt from AppFolio\u2019s records: unit turns and new-tenancy work orders can be fully reconstructed, but delinquency, vacancy, and renewals are point-in-time measures with no historical view — they\u2019re excluded from the share denominator rather than guessed. Click a scored KPI row to see the records behind it. `
+                        : `The bonus pool comes straight from the general ledger (fully historical). KPI scores for ${view?.label} were captured while that quarter was live — these no longer change. Record-level drilldowns are only available for the current quarter. `}
                   Sources: general_ledger (fee accounts 4120, 4020, 6300, 6310, 6090), delinquency, unit_vacancy, unit_directory, unit_turn_detail, tenant_tickler, work_orders, lease_expirations, property_group_directory.
                 </span>
               </div>

@@ -1,4 +1,4 @@
 - [AppFolio renewals tracking](appfolio-renewals.md) — count renewals from tenant_directory.last_lease_renewal; lease_expirations only shows leases expiring ≤7mo out so recent months undercount ~90%.
-- [EPM bonus commission](epm-bonus-commission.md) — bonus = 4% of GL fee revenue (4120/4020/6300/6310/6090); KPIs are a report card only, never dollars.
+- [EPM bonus commission](epm-bonus-commission.md) — pool = 4% of GL fee revenue (4120/4020/6300/6310/6090); each KPI target hit (Best tier only) unlocks an equal share.
 - [Property count integrity](property-counts.md) — gained/lost never net to totals; hidden-property-id set is the single join guard — non-rev (unit_directory rentable=No) unions into it, shown on audit card.
 - [AppFolio API quirks](appfolio-api-quirks.md) — params silently ignored, control-test them; proxy must whitelist params + caches by param hash; retro quarters only honestly rebuild turns + new-tenancy WOs.
