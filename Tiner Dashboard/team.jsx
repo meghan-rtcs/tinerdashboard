@@ -179,36 +179,98 @@ function computeTeamKpis(td, groupId, opts = {}) {
     target: 0, dir: 'gte',
   });
 
-  /* 1 — Delinquency management */
-  if (retro) {
-    kpis.push(retroStub('delinquency', 'delinquency + unit_vacancy + unit_directory'));
-  } else {
-    const units = rowsIn(td.units);
-    const vac = rowsIn(td.vacancy);
-    const unrented = vac.filter(u => /Unrented/i.test(u.unit_status || '')).length;
-    const rentedVac = vac.filter(u => /^vacant-rented$/i.test(String(u.unit_status || '').trim())).length;
-    const occupied = Math.max(0, units.length - unrented - rentedVac);
-    const grace = (() => { const d = new Date(); d.setDate(d.getDate() - 3); return d.toISOString().slice(0, 10); })();
-    const delinq = rowsIn(td.delinquency).filter(r =>
-      /^(current|notice)$/i.test(String(r.tenant_status || '').trim()) &&
-      Number(r.delinquent_rent || 0) > 0 &&
-      !(String(r.move_in || '').slice(0, 10) > grace)
-    );
-    const actual = occupied > 0 ? (1 - delinq.length / occupied) * 100 : null;
-    kpis.push({
+  /* 1 — Delinquency management
+     Policy: score the quarter on END-OF-MONTH figures — the paid-on-time %
+     at each month-end inside the quarter, averaged. AppFolio's API ignores
+     every "as of" date param (verified 2026-07-15), so month-end figures
+     come from OUR daily snapshot history (available since 2026-05-18).
+     Months whose month-end has no snapshot within 7 days are honestly
+     skipped; if no month-end exists yet (or at all), the live view falls
+     back to today's figure and retro quarters show "no data". */
+  {
+    // Paid-on-time % from one set of report rows (live or snapshot), with
+    // the move-in grace measured against the snapshot's own date.
+    const delinqPct = (unitRows, vacRows, delinqRows, asOf) => {
+      // Same non-revenue-unit exclusion as the live data path (rentable: No).
+      const units = unitRows.filter(r => inGroup(r.property_id) && !window.TINER_API.isNonRevUnit(r));
+      const vac = vacRows.filter(r => inGroup(r.property_id));
+      const unrented = vac.filter(u => /Unrented/i.test(u.unit_status || '')).length;
+      const rentedVac = vac.filter(u => /^vacant-rented$/i.test(String(u.unit_status || '').trim())).length;
+      const occupied = Math.max(0, units.length - unrented - rentedVac);
+      const grace = (() => { const d = new Date(asOf + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 3); return d.toISOString().slice(0, 10); })();
+      const delinq = delinqRows.filter(r =>
+        inGroup(r.property_id) &&
+        /^(current|notice)$/i.test(String(r.tenant_status || '').trim()) &&
+        Number(r.delinquent_rent || 0) > 0 &&
+        !(String(r.move_in || '').slice(0, 10) > grace)
+      );
+      return { occupied, delinq, pct: occupied > 0 ? (1 - delinq.length / occupied) * 100 : null };
+    };
+
+    const today = new Date().toISOString().slice(0, 10);
+    // qTo is already capped at today for the live quarter, so month-ends
+    // that haven't closed yet are naturally excluded.
+    const monthly = (td.monthEnds || [])
+      .filter(me => me.monthEnd >= qFrom && me.monthEnd <= qTo)
+      .map(me => ({ ...me, calc: delinqPct(me.units, me.vacancy, me.delinquency, me.snapshotDate) }))
+      .filter(me => me.calc.pct != null);
+
+    const base = {
       id: 'delinquency',
       label: 'Delinquency management',
-      desc: '% of occupied units with no delinquent balance (paid on time) — target range 80–90%',
-      source: 'delinquency + unit_vacancy + unit_directory',
+      desc: 'Paid-on-time % (occupied units with no delinquent balance) at each month-end in the quarter, averaged — target range 80–90%',
+      source: 'end-of-month snapshots of delinquency + unit_vacancy + unit_directory',
       target: 80, dir: 'gte', fmtKind: 'pct',
       targetLabel: '80–90%',
-      actual,
-      detail: {
-        note: `${delinq.length} delinquent of ${occupied} occupied units`,
-        columns: ['Tenant', 'Unit', 'Balance', 'Status'],
-        rows: delinq.map(r => [r.name || '—', r.unit || '—', `$${Number(r.delinquent_rent || 0).toLocaleString()}`, r.tenant_status || '—']),
-      },
-    });
+    };
+
+    if (monthly.length > 0) {
+      const actual = monthly.reduce((a, m) => a + m.calc.pct, 0) / monthly.length;
+      const monthName = (iso) => new Date(iso + 'T00:00:00Z').toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
+      const missing = [];
+      for (let d = new Date(qFrom + 'T00:00:00Z'); d.toISOString().slice(0, 10) <= qTo; d.setUTCMonth(d.getUTCMonth() + 1)) {
+        const me = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+        if (me <= today && me <= qTo && !monthly.some(m => m.monthEnd === me)) missing.push(monthName(me));
+      }
+      kpis.push({
+        ...base,
+        actual,
+        denomNote: `avg of ${monthly.length} month-end${monthly.length > 1 ? 's' : ''}${missing.length ? ` — no snapshot near end of ${missing.join(', ')}` : ''}`,
+        detail: {
+          note: `Paid-on-time % at each month-end in the quarter — the score is the average${missing.length ? ` (no snapshot within 7 days of end of ${missing.join(', ')})` : ''}`,
+          columns: ['Month-end', 'Snapshot taken', 'Occupied', 'Delinquent', 'Paid on time'],
+          rows: monthly.map(m => [
+            m.monthEnd, m.snapshotDate, String(m.calc.occupied), String(m.calc.delinq.length), `${m.calc.pct.toFixed(1)}%`,
+          ]),
+        },
+      });
+    } else if (retro) {
+      kpis.push({
+        ...base,
+        desc: td.monthEndsError
+          ? 'Month-end snapshot history couldn\u2019t be loaded, so this quarter can\u2019t be scored — try refreshing'
+          : 'No month-end snapshots exist for this period (snapshot history began 2026-05-18), so this quarter can\u2019t be scored honestly',
+        actual: null, detail: null,
+      });
+    } else {
+      // Live quarter before its first month-end: today's figure, clearly labeled.
+      const live = delinqPct(rowsIn(td.units), rowsIn(td.vacancy), rowsIn(td.delinquency), today);
+      // rowsIn already group-filters; delinqPct filters again harmlessly.
+      const why = td.monthEndsError
+        ? 'month-end snapshot history couldn\u2019t be loaded'
+        : 'first month-end of the quarter hasn\u2019t closed yet';
+      kpis.push({
+        ...base,
+        desc: base.desc + ` (${why} — showing today\u2019s figure)`,
+        actual: live.pct,
+        denomNote: `today\u2019s figure — ${why}`,
+        detail: {
+          note: `${live.delinq.length} delinquent of ${live.occupied} occupied units today`,
+          columns: ['Tenant', 'Unit', 'Balance', 'Status'],
+          rows: live.delinq.map(r => [r.name || '—', r.unit || '—', `$${Number(r.delinquent_rent || 0).toLocaleString()}`, r.tenant_status || '—']),
+        },
+      });
+    }
   }
 
   /* 2 — Vacancy rate */
@@ -218,18 +280,38 @@ function computeTeamKpis(td, groupId, opts = {}) {
     const units = rowsIn(td.units);
     const vacRows = rowsIn(td.vacancy).filter(u => /Unrented/i.test(u.unit_status || ''));
     const actual = units.length > 0 ? (vacRows.length / units.length) * 100 : null;
+    // Company-wide (all groups, hidden excluded) average days on market —
+    // the benchmark each property is measured against per policy.
+    const companyVac = (td.vacancy?.results || []).filter(u =>
+      !td.hiddenPropertyIds.has(String(u.property_id)) && /Unrented/i.test(u.unit_status || '') && u.days_vacant != null);
+    const companyAvg = companyVac.length
+      ? companyVac.reduce((a, u) => a + Number(u.days_vacant || 0), 0) / companyVac.length
+      : null;
+    const overAvg = companyAvg != null
+      ? vacRows.filter(u => u.days_vacant != null && Number(u.days_vacant) > companyAvg).length
+      : null;
     kpis.push({
       id: 'vacancy',
       label: 'Vacancy rate',
-      desc: 'Unrented units ÷ rentable units',
+      desc: 'Unrented units ÷ rentable units — target below 2%; each property leased at or below the company average days on market',
       source: 'unit_vacancy + unit_directory',
       target: 2, dir: 'lte', fmtKind: 'pct',
       targetLabel: '≤ 2%',
       actual,
+      denomNote: companyAvg != null
+        ? `company avg ${companyAvg.toFixed(0)} days on market${overAvg ? ` — ${overAvg} unit${overAvg > 1 ? 's' : ''} above it` : ' — no units above it'}`
+        : undefined,
       detail: {
-        note: `${vacRows.length} unrented of ${units.length} rentable units`,
+        note: `${vacRows.length} unrented of ${units.length} rentable units${companyAvg != null ? ` · company average ${companyAvg.toFixed(0)} days on market — units above it are the ones to act on (weekly Owner Tally review kicks in at 45 days)` : ''}`,
         columns: ['Unit', 'Status', 'Days vacant', 'Rent ready'],
-        rows: vacRows.map(u => [u.unit_name || u.unit || u.unit_address || '—', u.unit_status || '—', String(u.days_vacant || 0), u.rent_ready || '—']),
+        rows: vacRows
+          .slice()
+          .sort((a, b) => Number(b.days_vacant || 0) - Number(a.days_vacant || 0))
+          .map(u => [
+            u.unit_name || u.unit || u.unit_address || '—', u.unit_status || '—',
+            u.days_vacant == null ? '—' : `${u.days_vacant}${companyAvg != null && Number(u.days_vacant) > companyAvg ? ' ⚠ above avg' : ''}`,
+            u.rent_ready || '—',
+          ]),
       },
     });
   }
@@ -518,9 +600,22 @@ function useTeamData(unlocked) {
         .map(g => ({ ...g, units: (raw.units.results || []).filter(u => g.propertyIds.has(String(u.property_id)) && !hiddenPropertyIds.has(String(u.property_id))).length }))
         .sort((a, b) => a.label.localeCompare(b.label));
 
+      // Month-end snapshot packages for the delinquency KPI (from our own
+      // daily snapshot history — AppFolio has no historical "as of" API).
+      // Non-fatal if it fails: the KPI falls back to today's live figure.
+      let monthEnds = [];
+      let monthEndsError = null;
+      try {
+        const me = await teamFetch('/api/team/month-ends');
+        monthEnds = me.monthEnds || [];
+      } catch (err) {
+        monthEndsError = err.message || String(err);
+        console.warn('[team] month-end snapshots unavailable:', monthEndsError);
+      }
+
       setState({
         loading: false, error: null,
-        td: { ...raw, hiddenPropertyIds, propertyGroupIdx, groups, loadedAt: new Date() },
+        td: { ...raw, monthEnds, monthEndsError, hiddenPropertyIds, propertyGroupIdx, groups, loadedAt: new Date() },
       });
     } catch (err) {
       console.error('[team] load failed:', err);

@@ -609,6 +609,62 @@ app.get('/api/team/snapshots', requireTeam, async (_req, res) => {
   }
 });
 
+// Month-end snapshot packages for the Team Performance delinquency KPI.
+// AppFolio's API ignores every "as of" date param (verified 2026-07-15), so
+// month-end delinquency comes from OUR daily_snapshots history. For each
+// month-end of the current year we pick the nearest snapshot on/before it
+// (within 7 days — beyond that the figure isn't honestly "month-end").
+// Rows are trimmed to the fields the KPI math needs to keep payloads small.
+app.get('/api/team/month-ends', requireTeam, async (_req, res) => {
+  const REPORTS = ['delinquency', 'unit_vacancy', 'unit_directory'];
+  const TOLERANCE_DAYS = 7;
+  try {
+    const r = await pool.query(
+      `SELECT DISTINCT ON (report, snapshot_date) report, snapshot_date, data
+       FROM daily_snapshots
+       WHERE report = ANY($1) AND NOT (params ? 'property_group_id')
+       ORDER BY report, snapshot_date`,
+      [REPORTS]
+    );
+    // date → {report → rows}
+    const byDate = new Map();
+    for (const row of r.rows) {
+      const d = row.snapshot_date.toISOString().slice(0, 10);
+      if (!byDate.has(d)) byDate.set(d, {});
+      byDate.get(d)[row.report] = (row.data && row.data.results) || [];
+    }
+    // Dates where ALL three reports exist (they snapshot together, but be safe).
+    const complete = [...byDate.keys()].filter(d => REPORTS.every(rep => byDate.get(d)[rep])).sort();
+
+    const today = todayInLA();
+    const year = Number(today.slice(0, 4));
+    const monthEnds = [];
+    for (let m = 1; m <= 12; m++) {
+      const lastDay = new Date(Date.UTC(year, m, 0)).getUTCDate();
+      const me = `${year}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+      if (me > today) break;
+      const floor = new Date(Date.UTC(year, m - 1, lastDay - TOLERANCE_DAYS)).toISOString().slice(0, 10);
+      const pick = complete.filter(d => d <= me && d >= floor).pop();
+      if (!pick) continue;
+      const pack = byDate.get(pick);
+      monthEnds.push({
+        monthEnd: me,
+        snapshotDate: pick,
+        delinquency: pack.delinquency.map(x => ({
+          property_id: x.property_id, delinquent_rent: x.delinquent_rent,
+          tenant_status: x.tenant_status, move_in: x.move_in, name: x.name, unit: x.unit,
+        })),
+        vacancy: pack.unit_vacancy.map(x => ({ property_id: x.property_id, unit_status: x.unit_status })),
+        units: pack.unit_directory.map(x => ({ property_id: x.property_id, rentable: x.rentable })),
+      });
+    }
+    res.json({ monthEnds });
+  } catch (err) {
+    console.error('[team month-ends] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/appfolio/:report', async (req, res) => {
   const { report } = req.params;
   if (!ALLOWED_REPORTS.has(report)) {
