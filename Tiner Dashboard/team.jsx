@@ -528,7 +528,56 @@ function computeTeamKpis(td, groupId, opts = {}) {
 
   /* 5 — Lease renewals decided before expiration */
   if (retro) {
-    kpis.push(retroStub('renewals', 'lease_expirations'));
+    // Rebuilt from tenant_directory lease dates, per policy: a lease that
+    // expired in the quarter is scored by whether its renewal was decided
+    // before expiration.
+    //  - Renewed: existing tenant (move_in < lease_from) whose current lease
+    //    STARTS in the quarter — the renewal start marks the old expiry.
+    //    On time when last_lease_renewal (decision date) <= renewal start.
+    //  - Holdover: current lease ENDED in the quarter and no newer lease
+    //    exists — expired with no decision (counted against the score).
+    //  - Tenants who moved out after expiring are no longer in the directory
+    //    and can't be counted (noted in the drilldown).
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const dirRows = rowsIn(td.tenantDir);
+    const renewals = dirRows.filter(r => {
+      const from = String(r.lease_from || '').slice(0, 10);
+      const movedIn = String(r.move_in || '').slice(0, 10);
+      return from >= qFrom && from <= qTo && movedIn && movedIn < from;
+    });
+    const holdovers = dirRows.filter(r => {
+      const to = String(r.lease_to || '').slice(0, 10);
+      const from = String(r.lease_from || '').slice(0, 10);
+      return to >= qFrom && to <= qTo && to < todayIso && from && from <= to;
+    });
+    const onTime = renewals.filter(r => {
+      const dec = String(r.last_lease_renewal || '').slice(0, 10);
+      const from = String(r.lease_from || '').slice(0, 10);
+      return dec && dec <= from;
+    });
+    const late = renewals.filter(r => !onTime.includes(r));
+    const denom = renewals.length + holdovers.length;
+    const actual = denom > 0 ? (onTime.length / denom) * 100 : null;
+    kpis.push({
+      id: 'renewals',
+      label: 'Renewals decided on time',
+      desc: '% of leases expiring in the quarter renewed before expiration — rebuilt from tenant lease dates (renewal start = old expiry; holdovers count as undecided)',
+      source: 'tenant_directory (lease_from / lease_to / last_lease_renewal)',
+      target: 90, dir: 'gte', fmtKind: 'pct',
+      targetLabel: '≥ 90%',
+      actual,
+      denomNote: denom > 0
+        ? `${onTime.length} on time of ${renewals.length} renewal${renewals.length === 1 ? '' : 's'} + ${holdovers.length} holdover${holdovers.length === 1 ? '' : 's'}`
+        : 'no lease expirations reconstructable for this period',
+      detail: denom > 0 ? {
+        note: `${onTime.length} renewed on time · ${late.length} renewed late · ${holdovers.length} expired with no new lease (holdover) — tenants who moved out after expiring aren\u2019t in the directory and can\u2019t be counted`,
+        columns: ['Tenant', 'Unit', 'Old lease expired', 'Decision date', 'Outcome'],
+        rows: [
+          ...late.map(r => [r.tenant || '—', r.unit || '—', String(r.lease_from || '').slice(0, 10), String(r.last_lease_renewal || '').slice(0, 10) || '—', 'Renewed late']),
+          ...holdovers.map(r => [r.tenant || '—', r.unit || '—', String(r.lease_to || '').slice(0, 10), '—', 'Holdover — no decision']),
+        ],
+      } : null,
+    });
   } else {
     const today = new Date().toISOString().slice(0, 10);
     const in60 = (() => { const d = new Date(); d.setDate(d.getDate() + 60); return d.toISOString().slice(0, 10); })();
