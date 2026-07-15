@@ -80,3 +80,15 @@ in the next N days, decided = status Renewed/Pending/Notice Given or
 drop out of the window naturally (new expiry ~12mo out), so the metric reads
 "expiring leases with action underway" — denominator shrinks as work is done.
 This is honest forward-looking; do NOT use it for historical rates (see above).
+
+# Retro renewals scoring (user-confirmed policy 2026-07-15)
+
+A lease expiring in a PAST quarter is scored on whether renewal was decided
+before expiration, rebuilt from tenant_directory: renewed = existing tenant
+(move_in < lease_from) with lease_from in quarter (renewal start ≈ old
+expiry); on time when last_lease_renewal <= lease_from. MTM holdovers
+(lease_to in quarter, in the past, no newer lease) count AGAINST the score as
+undecided — user explicitly chose this over treating MTM as decided or
+excluding. Moved-out tenants are absent from the directory and can't be
+counted (noted in UI). Live vs retro denominators intentionally differ
+(forward-looking 60-day action window vs quarter-expiration reconstruction).
