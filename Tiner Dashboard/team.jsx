@@ -280,15 +280,41 @@ function computeTeamKpis(td, groupId, opts = {}) {
     const units = rowsIn(td.units);
     const vacRows = rowsIn(td.vacancy).filter(u => /Unrented/i.test(u.unit_status || ''));
     const actual = units.length > 0 ? (vacRows.length / units.length) * 100 : null;
+    // Effective days on market. AppFolio's days_vacant counts from the last
+    // move-out, so never-occupied units (new onboardings) show 0. Fall back to
+    // our own snapshot history (first day we saw the unit Vacant-Unrented) or
+    // the listing's available_on date — both honest lower bounds. Notice-
+    // Unrented units (tenant still in place) legitimately have no days yet.
+    const msPerDay = 24 * 60 * 60 * 1000;
+    const daysSince = (iso) => {
+      const d = Date.parse(iso + 'T00:00:00');
+      return Number.isFinite(d) && d <= Date.now() ? Math.floor((Date.now() - d) / msPerDay) : null;
+    };
+    const effDays = (u) => {
+      const reported = u.days_vacant == null ? null : Number(u.days_vacant);
+      if (reported > 0) return { days: reported, est: false };
+      if (!/^vacant-unrented$/i.test(String(u.unit_status || '').trim())) return { days: null, est: false };
+      // Only estimate for never-occupied units — a unit WITH a past move-out
+      // and days_vacant 0 just turned vacant today; 0 is honest for it.
+      if (u.last_move_out) return { days: reported, est: false };
+      const seen = td.vacFirstSeen && td.vacFirstSeen[String(u.unit_id)];
+      const fromSeen = seen ? daysSince(seen) : null;
+      const fromAvail = u.available_on ? daysSince(u.available_on) : null;
+      const best = Math.max(fromSeen ?? -1, fromAvail ?? -1);
+      if (best >= 0) return { days: best, est: true };
+      return { days: reported, est: false };  // genuinely 0 (or null)
+    };
     // Company-wide (all groups, hidden excluded) average days on market —
     // the benchmark each property is measured against per policy.
-    const companyVac = (td.vacancy?.results || []).filter(u =>
-      !td.hiddenPropertyIds.has(String(u.property_id)) && /Unrented/i.test(u.unit_status || '') && u.days_vacant != null);
+    const companyVac = (td.vacancy?.results || [])
+      .filter(u => !td.hiddenPropertyIds.has(String(u.property_id)) && /Unrented/i.test(u.unit_status || ''))
+      .map(u => effDays(u).days)
+      .filter(d => d != null);
     const companyAvg = companyVac.length
-      ? companyVac.reduce((a, u) => a + Number(u.days_vacant || 0), 0) / companyVac.length
+      ? companyVac.reduce((a, d) => a + d, 0) / companyVac.length
       : null;
     const overAvg = companyAvg != null
-      ? vacRows.filter(u => u.days_vacant != null && Number(u.days_vacant) > companyAvg).length
+      ? vacRows.filter(u => { const d = effDays(u).days; return d != null && d > companyAvg; }).length
       : null;
     kpis.push({
       id: 'vacancy',
@@ -302,16 +328,19 @@ function computeTeamKpis(td, groupId, opts = {}) {
         ? `company avg ${companyAvg.toFixed(0)} days on market${overAvg ? ` — ${overAvg} unit${overAvg > 1 ? 's' : ''} above it` : ' — no units above it'}`
         : undefined,
       detail: {
-        note: `${vacRows.length} unrented of ${units.length} rentable units${companyAvg != null ? ` · company average ${companyAvg.toFixed(0)} days on market — units above it are the ones to act on (weekly Owner Tally review kicks in at 45 days)` : ''}`,
+        note: `${vacRows.length} unrented of ${units.length} rentable units${companyAvg != null ? ` · company average ${companyAvg.toFixed(0)} days on market — units above it are the ones to act on (weekly Owner Tally review kicks in at 45 days)` : ''} · ~ = estimated for never-occupied units (AppFolio reports 0) from our vacancy history / listing date`,
         columns: ['Unit', 'Status', 'Days vacant', 'Rent ready'],
         rows: vacRows
           .slice()
-          .sort((a, b) => Number(b.days_vacant || 0) - Number(a.days_vacant || 0))
-          .map(u => [
-            u.unit_name || u.unit || u.unit_address || '—', u.unit_status || '—',
-            u.days_vacant == null ? '—' : `${u.days_vacant}${companyAvg != null && Number(u.days_vacant) > companyAvg ? ' ⚠ above avg' : ''}`,
-            u.rent_ready || '—',
-          ]),
+          .sort((a, b) => (effDays(b).days ?? -1) - (effDays(a).days ?? -1))
+          .map(u => {
+            const e = effDays(u);
+            return [
+              u.unit_name || u.unit || u.unit_address || '—', u.unit_status || '—',
+              e.days == null ? '—' : `${e.est ? '~' : ''}${e.days}${companyAvg != null && e.days > companyAvg ? ' ⚠ above avg' : ''}`,
+              u.rent_ready || '—',
+            ];
+          }),
       },
     });
   }
@@ -613,9 +642,19 @@ function useTeamData(unlocked) {
         console.warn('[team] month-end snapshots unavailable:', monthEndsError);
       }
 
+      // First-seen-vacant dates: honest days-on-market fallback for units
+      // AppFolio reports as 0 days (never-occupied / newly onboarded units).
+      let vacFirstSeen = {};
+      try {
+        const fs = await teamFetch('/api/team/vacancy-first-seen');
+        vacFirstSeen = fs.firstSeen || {};
+      } catch (err) {
+        console.warn('[team] vacancy first-seen unavailable:', err.message || err);
+      }
+
       setState({
         loading: false, error: null,
-        td: { ...raw, monthEnds, monthEndsError, hiddenPropertyIds, propertyGroupIdx, groups, loadedAt: new Date() },
+        td: { ...raw, monthEnds, monthEndsError, vacFirstSeen, hiddenPropertyIds, propertyGroupIdx, groups, loadedAt: new Date() },
       });
     } catch (err) {
       console.error('[team] load failed:', err);

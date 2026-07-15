@@ -665,6 +665,32 @@ app.get('/api/team/month-ends', requireTeam, async (_req, res) => {
   }
 });
 
+// First date each unit was seen "Vacant-Unrented" in our snapshot history.
+// AppFolio reports days_vacant = 0 for units that have never had a move-out
+// (newly onboarded properties), which understates days on market. Our own
+// daily snapshots give an honest lower bound: the unit has been vacant at
+// least since the first snapshot that saw it vacant.
+app.get('/api/team/vacancy-first-seen', requireTeam, async (_req, res) => {
+  try {
+    const r = await pool.query(
+      `SELECT elem->>'unit_id' AS unit_id, MIN(snapshot_date)::text AS first_seen
+       FROM daily_snapshots, jsonb_array_elements(data->'results') elem
+       WHERE report = 'unit_vacancy'
+         AND NOT (params ? 'property_group_id')
+         AND lower(trim(elem->>'unit_status')) = 'vacant-unrented'
+       GROUP BY 1`
+    );
+    const firstSeen = {};
+    for (const row of r.rows) {
+      if (row.unit_id) firstSeen[row.unit_id] = row.first_seen;
+    }
+    res.json({ firstSeen, historyStart: '2026-05-18' });
+  } catch (err) {
+    console.error('[team vacancy-first-seen] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/appfolio/:report', async (req, res) => {
   const { report } = req.params;
   if (!ALLOWED_REPORTS.has(report)) {
