@@ -70,7 +70,7 @@ const EMPTY_SNAPSHOT = {
   },
   renewalPct: {
     months: [],
-    overall: { renewed: 0, did_not_renew: 0, mtm: 0, pending: 0, decided: 0, expiring: 0, pct: null },
+    overall: { renewed: 0, did_not_renew: 0, mtm: 0, pending: 0, decided: 0, pct: null },
   },
   turns: {
     in_progress: 0,

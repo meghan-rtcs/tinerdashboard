@@ -38,32 +38,34 @@ Track lease renewals per month from the `tenant_directory` report's
   single snapshot's dates, not accumulated daily history, so they must not
   inflate the gate that hides delinquency/vacancy/turn charts.
 
-# Renewal RATE (percentage) source of truth
+# Renewal RATE (percentage) source of truth (revised 2026-07-15, user-driven)
 
-A per-month renewal PERCENTAGE can ONLY be built from `renewal_offers`
-(`previous_lease_end` = came-due month, `status` = Renewed / Did Not Renew /
-Pending / Month To Month). `lease_expirations` CANNOT produce a rate: when a
-lease renews, its `lease_expires` jumps ~12 months forward, so a given month's
-expiring set (forward-looking) and its renewed set (historical
-`last_lease_renewal`) never line up — same-month renewed÷expiring is garbage
-(future months ~0% renewed, past months ~0 expiring).
+Do NOT build the rate from `renewal_offers` alone — this client rarely uses the
+offer workflow, so an offer-only rate showed "2 expiring / 2 renewed / 100%"
+for a month with 60+ real renewals and the user flagged it as wrong.
 
-**How to apply (rate):**
-- Bucket offers by `previous_lease_end` month; rate = Renewed ÷ expiring, where
-  expiring = Renewed + Did Not Renew + MTM + Pending (all that came due that
-  month). MTM and undecided count as non-renewals. expiring===0 → pct null (n/a).
-- Filter client-side to the toolbar-selected period, but at MONTH granularity
-  (compare YYYY-MM keys, not exact days). Leases expire on the last day of a
-  month, so a same-month "up to today" window (current_month = e.g. Jul 1–6)
-  would wrongly drop a Jul 30/31 expiration and leave the card empty by default.
-  renewal_offers ignores API date params, so the fetch returns a wide window and
-  the transform must scope it. The task spec requires "for the selected period."
-- Skip undated offers (no `previous_lease_end`) — in practice ~26/64 offers are
-  undated and all Pending offers were undated, so the rate reflects a small
-  dated sample.
-- Caveat to surface in UI: offer-less (informal) renewals are undercounted.
-- NOTE: code review enforces the literal spec (renewed÷expiring, period-scoped,
-  columns Expiring/Renewed/Rate) — do not substitute a "decided" denominator.
+**Rule:** hybrid rate. Renewed per month comes from
+`tenant_directory.last_lease_renewal` (same source + dedupe as the renewals
+trend card, so the two cards agree). Non-renewal outcomes (Did Not Renew /
+MTM / Pending) can ONLY come from `renewal_offers`, bucketed by
+`previous_lease_end` month; skip offer rows with status Renewed (already
+counted via tenant_directory — adding them double-counts). Rate =
+renewed ÷ (renewed + did_not_renew + mtm); pending shown but excluded;
+0 denominator → pct null (n/a).
+
+**Why:** `lease_expirations` cannot produce a historical rate (renewed leases
+jump ~12mo forward and leave the report), and offer-only counts violate the
+HONEST-data requirement. The hybrid rate is an UPPER BOUND (offer-less
+move-outs are invisible) — say so in the UI callout.
+
+**How to apply:**
+- Filter to the toolbar period at MONTH granularity (compare YYYY-MM keys, not
+  exact days — leases expire month-end, so a "up to today" same-month window
+  would drop month-end events). renewal_offers ignores API date params; scope
+  client-side.
+- Skip undated offers (no `previous_lease_end`).
+- UI columns: Month / Renewed / Did not renew / Rate; label "renewed of known
+  outcomes".
 
 # lease_expirations `status` semantics (verified live 2026-07-13)
 

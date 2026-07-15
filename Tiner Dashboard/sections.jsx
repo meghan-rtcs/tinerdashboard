@@ -217,7 +217,7 @@ function gradeRenewal(pct) {
 function RenewalRateSection({ data, onDrill }) {
   const rp = data.renewalPct || {
     months: [],
-    overall: { renewed: 0, did_not_renew: 0, mtm: 0, pending: 0, expiring: 0, pct: null },
+    overall: { renewed: 0, did_not_renew: 0, mtm: 0, pending: 0, decided: 0, pct: null },
   };
   const o = rp.overall;
   const grade = gradeRenewal(o.pct);
@@ -232,39 +232,39 @@ function RenewalRateSection({ data, onDrill }) {
       <div className="kpi-strap">
         <span className={`big ${grade.tone}`}>{pctText}</span>
         <span className="lbl">
-          renewed of expiring · target 55–75% · <strong className={grade.tone}>{grade.label}</strong>
+          renewed of known outcomes · target 55–75% · <strong className={grade.tone}>{grade.label}</strong>
         </span>
       </div>
 
       <div className="minigrid-3" style={{ marginTop: 6 }}>
         <div className="minicard">
-          <div className="lbl">Expiring</div>
-          <div className="v">{o.expiring}</div>
-          <div className="meta">leases that came due</div>
-        </div>
-        <div className="minicard">
           <div className="lbl" style={{ color: C.good }}>Renewed</div>
           <div className="v" style={{ color: C.good }}>{o.renewed}</div>
-          <div className="meta">signed a new term</div>
+          <div className="meta">signed a new term (all renewals)</div>
         </div>
         <div className="minicard">
           <div className="lbl" style={{ color: C.red }}>Did not renew</div>
           <div className="v" style={{ color: C.red }}>{o.did_not_renew}</div>
           <div className="meta">{o.mtm} month-to-month · {o.pending} pending</div>
         </div>
+        <div className="minicard">
+          <div className="lbl">Known outcomes</div>
+          <div className="v">{o.decided}</div>
+          <div className="meta">renewed + did not renew + MTM</div>
+        </div>
       </div>
 
-      <SubheadRow name="By month — expiring vs renewed"/>
+      <SubheadRow name="By month — renewed vs did not renew"/>
       {rp.months.length === 0 ? (
         <div className="empty" style={{ padding: 18, textAlign: 'center', color: 'var(--text-faint)', fontSize: 12 }}>
-          No leases came due in the selected period.
+          No renewal outcomes in the selected period.
         </div>
       ) : (
         <div className="rr-table">
           <div className="rr-row rr-head">
             <span>Month</span>
-            <span>Expiring</span>
             <span>Renewed</span>
+            <span>Did not renew</span>
             <span>Rate</span>
           </div>
           {rp.months.map((m) => {
@@ -272,8 +272,8 @@ function RenewalRateSection({ data, onDrill }) {
             return (
               <div key={m.key} className="rr-row">
                 <span>{m.label}</span>
-                <span className="tabular">{m.expiring}</span>
                 <span className="tabular">{m.renewed}</span>
+                <span className="tabular">{m.did_not_renew + m.mtm}</span>
                 <span className={`tabular rr-pct ${g.tone}`}>{m.pct == null ? 'n/a' : `${m.pct.toFixed(0)}%`}</span>
               </div>
             );
@@ -282,10 +282,12 @@ function RenewalRateSection({ data, onDrill }) {
       )}
 
       <div className="callout" style={{ marginTop: 12 }}>
-        <strong>Rate = renewed ÷ leases expiring</strong> that month (a month with
-        zero expirations shows n/a, never 0). Month-to-month continuations and
-        undecided offers count as non-renewals. Source: AppFolio renewal tracking —
-        renewals not entered as an offer may be undercounted.
+        <strong>Rate = renewed ÷ known outcomes</strong> (renewed + did not renew +
+        month-to-month) for each month. Renewed counts every lease with a renewal
+        effective that month — same source as the Lease Renewals card — including
+        renewals done outside AppFolio's offer process. Non-renewals are only
+        visible through AppFolio renewal offers, so the rate is a best-available
+        estimate and may run high. Pending offers are shown but not counted.
       </div>
     </SectionCard>
   );

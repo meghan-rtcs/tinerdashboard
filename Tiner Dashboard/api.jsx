@@ -486,57 +486,83 @@ function transformRenewals(leaseExpRaw, offerRaw, ticklerRaw, priorOfferRaw) {
   };
 }
 
-// Monthly lease-renewal RATE. Source: the renewal_offers report, which is the
-// ONLY report that pairs a dated "came due" event (previous_lease_end) with a
-// renew / did-not-renew OUTCOME per lease, so a real percentage can be built.
-// lease_expirations can't produce a rate: when a lease renews its lease_expires
-// jumps ~12 months into the future, so a given month's "expiring" set and its
-// "renewed" set never line up — the renewals are historical (last_lease_renewal)
-// while the expirations are forward-looking. renewal_offers ignores API date
-// params, so we bucket client-side by the month of previous_lease_end and, per
-// the task spec, filter to the selected toolbar period ([range.from, range.to]).
-// Rate = renewed ÷ expiring (all leases that came due that month); month-to-month
-// continuations and undecided offers count as non-renewals. Zero expirations →
-// pct null (shown as n/a, never a divide-by-zero).
-function transformRenewalPct(offerRaw, range) {
-  const offers = dedupeRenewalOffers(offerRaw?.results || []);
+// Monthly lease-renewal RATE.
+//
+// Renewed counts come from tenant_directory.last_lease_renewal — the same
+// source as the "Lease Renewals" trend card above — because it covers EVERY
+// current tenant, including renewals completed outside AppFolio's offer flow.
+// (renewal_offers alone undercounts massively: verified Jul 2026 = 64 real
+// renewals vs only 2 offer-flow rows, so the old offer-only version showed
+// "2 expiring / 2 renewed / 100%" while the card above showed 64.)
+//
+// Non-renewals (Did Not Renew / Month-to-Month / Pending) can ONLY come from
+// renewal_offers — tenant_directory has no rows for tenants who moved out.
+// Offers are bucketed by the month of previous_lease_end (the report ignores
+// API date params). Because non-renewals outside the offer flow are invisible,
+// the rate is an UPPER BOUND: rate = renewed ÷ (renewed + did_not_renew + mtm).
+// Undecided (pending) offers are shown but excluded from the denominator.
+// Zero outcomes in a month → pct null (shown as n/a, never a divide-by-zero).
+function transformRenewalPct(tenantDirRaw, offerRaw, range) {
   const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   // Scope to the selected period at MONTH granularity: leases expire on the last
   // day of a month, so a same-month "up to today" window (e.g. current_month =
-  // Jul 1–6) would wrongly exclude a Jul 30 expiration. Compare YYYY-MM keys so a
+  // Jul 1–6) would wrongly exclude a Jul 30 renewal. Compare YYYY-MM keys so a
   // month is included whenever it intersects [range.from, range.to].
   const fromM = (range?.from || '').slice(0, 7);
   const toM   = (range?.to   || '').slice(0, 7);
   const inRange = (key) => (!fromM || key >= fromM) && (!toM || key <= toM);
   const buckets = new Map();
-  for (const o of offers) {
-    const pe = String(o.previous_lease_end || '');
-    const key = pe.slice(0, 7); // YYYY-MM
-    if (!/^\d{4}-\d{2}$/.test(key)) continue; // undated → can't place on a month
-    if (!inRange(key)) continue;              // outside the selected period
+  const bucket = (key) => {
     if (!buckets.has(key)) buckets.set(key, { key, renewed: 0, did_not_renew: 0, mtm: 0, pending: 0 });
-    const b = buckets.get(key);
+    return buckets.get(key);
+  };
+
+  // Renewed: dedupe tenant_directory rows by lease so each lease counts once
+  // (same dedupe as the renewals trend card — keeps the two cards consistent).
+  const seenLease = new Set();
+  for (const l of (tenantDirRaw?.results || [])) {
+    if (!l.last_lease_renewal) continue;
+    const lk = l.occupancy_id || `${l.tenant_id || ''}|${l.unit_id || ''}|${l.last_lease_renewal}`;
+    if (seenLease.has(lk)) continue;
+    seenLease.add(lk);
+    const key = String(l.last_lease_renewal).slice(0, 7); // YYYY-MM
+    if (!/^\d{4}-\d{2}$/.test(key)) continue;
+    if (!inRange(key)) continue;
+    bucket(key).renewed++;
+  }
+
+  // Non-renewal outcomes from the offer flow, by previous_lease_end month.
+  // Offer-flow "Renewed" rows are intentionally NOT counted — they're already
+  // captured (more completely) by tenant_directory above; adding them would
+  // double-count.
+  const offers = dedupeRenewalOffers(offerRaw?.results || []);
+  for (const o of offers) {
+    const key = String(o.previous_lease_end || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(key)) continue; // undated → can't place on a month
+    if (!inRange(key)) continue;
     const s = o.status || '';
-    if (/^renewed$/i.test(s)) b.renewed++;
-    else if (/did\s*not\s*renew/i.test(s)) b.did_not_renew++;
+    if (/^renewed$/i.test(s)) continue; // counted via tenant_directory
+    const b = bucket(key);
+    if (/did\s*not\s*renew/i.test(s)) b.did_not_renew++;
     else if (/month.to.month/i.test(s)) b.mtm++;
     else b.pending++; // Pending or anything undecided
   }
+
   const months = [...buckets.values()]
     .sort((a, b) => (a.key < b.key ? -1 : 1))
     .map((b) => {
-      const expiring = b.renewed + b.did_not_renew + b.mtm + b.pending;
+      const decided = b.renewed + b.did_not_renew + b.mtm;
       const [y, m] = b.key.split('-');
       return {
         ...b,
-        expiring,
-        pct: expiring > 0 ? (b.renewed / expiring) * 100 : null,
+        decided,
+        pct: decided > 0 ? (b.renewed / decided) * 100 : null,
         label: `${MN[Number(m) - 1]} '${y.slice(2)}`,
       };
     });
   const sum = (f) => months.reduce((a, x) => a + f(x), 0);
   const oRenewed = sum((x) => x.renewed);
-  const oExpiring = sum((x) => x.expiring);
+  const oDecided = sum((x) => x.decided);
   return {
     months,
     overall: {
@@ -544,8 +570,8 @@ function transformRenewalPct(offerRaw, range) {
       did_not_renew: sum((x) => x.did_not_renew),
       mtm:           sum((x) => x.mtm),
       pending:       sum((x) => x.pending),
-      expiring:      oExpiring,
-      pct:           oExpiring > 0 ? (oRenewed / oExpiring) * 100 : null,
+      decided:       oDecided,
+      pct:           oDecided > 0 ? (oRenewed / oDecided) * 100 : null,
     },
   };
 }
@@ -1042,6 +1068,10 @@ async function loadDashboard(rangeKey) {
     leaseExp:     fetchReport(ENDPOINTS.lease_expirations, renewalParams),
     renewalOff:   fetchReport(ENDPOINTS.renewal_offers, renewalParams),
     tickler:      fetchReport(ENDPOINTS.tenant_tickler, {}),
+    // tenant_directory: the only report with last_lease_renewal for EVERY
+    // current tenant — feeds the renewal-rate card's Renewed counts. (Also
+    // fetched in phase 2 for the trend card; server cache makes this cheap.)
+    tenantDir:    fetchReport(ENDPOINTS.tenant_directory, {}),
     unitTurns:    fetchReport(ENDPOINTS.unit_turn_detail, {}),
     // Work orders: request every ACTIVE status explicitly — AppFolio's
     // default is only the 5 open codes (0,1,2,9,3). Codes 6/8/12 add
@@ -1146,6 +1176,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
   const fUnits   = filterResults(raw.units);
   const fLeases  = filterResults(raw.leaseExp);
   const fOffers  = filterResults(raw.renewalOff);
+  const fTenantDir = filterResults(raw.tenantDir);
   const fTickler = filterResults(raw.tickler);
   const fTurns   = filterResults(raw.unitTurns);
   const fWorkOrders = filterResults(raw.workOrders);
@@ -1172,7 +1203,7 @@ function computeViewForPortfolio(envelope, portfolioId) {
       delinquency:  transformDelinquency(fDelinq),
       vacancy:      transformVacancy(fVac, fUnits, propertyPortfolioIdx),
       renewals:     transformRenewals(fLeases, fOffers, fTickler),
-      renewalPct:   transformRenewalPct(fOffers, range),
+      renewalPct:   transformRenewalPct(fTenantDir, fOffers, range),
       turns:        transformUnitTurns(fTurns),
       workOrders:   transformWorkOrders(fWorkOrders, fWorkOrdersClosed),
       moveins:      transformMoveIns(fTickler),
