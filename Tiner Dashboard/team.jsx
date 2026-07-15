@@ -275,7 +275,89 @@ function computeTeamKpis(td, groupId, opts = {}) {
 
   /* 2 — Vacancy rate */
   if (retro) {
-    kpis.push(retroStub('vacancy', 'unit_vacancy + unit_directory'));
+    // Past quarters are rebuilt from move dates: unit_turn_detail has every
+    // move-out date, and tenant_directory has the next tenant's move-in.
+    // A vacancy stint = move-out → next move-in (or still open today).
+    const today = new Date().toISOString().slice(0, 10);
+    const msPerDay = 24 * 60 * 60 * 1000;
+    const daysBetween = (a, b) => Math.max(0, Math.round((Date.parse(b + 'T00:00:00') - Date.parse(a + 'T00:00:00')) / msPerDay));
+    // unit_id → sorted move-in dates of current/notice tenants
+    const moveInsByUnit = new Map();
+    for (const t of (td.tenantDir?.results || [])) {
+      const d = String(t.move_in || '').slice(0, 10);
+      if (!d || !t.unit_id) continue;
+      const k = String(t.unit_id);
+      if (!moveInsByUnit.has(k)) moveInsByUnit.set(k, []);
+      moveInsByUnit.get(k).push(d);
+    }
+    for (const v of moveInsByUnit.values()) v.sort();
+    const stintFor = (r) => {
+      const out = String(r.move_out_date || '').slice(0, 10);
+      if (!out) return null;
+      // >= : same-day turnover (move-in on the move-out date) counts as
+      // re-leased with 0 days on market. Safe because tenant_directory only
+      // lists current/notice tenants — the departing tenant isn't in it.
+      const nextIn = (moveInsByUnit.get(String(r.unit_id)) || []).find(d => d >= out) || null;
+      const end = nextIn || today;
+      return { unit: r.unit || '—', unitId: String(r.unit_id), moveOut: out, moveIn: nextIn, days: daysBetween(out, end), open: !nextIn };
+    };
+    const inQuarter = (r) => {
+      const out = String(r.move_out_date || '').slice(0, 10);
+      return out >= qFrom && out <= qTo;
+    };
+    // Company-wide benchmark (hidden properties excluded, all groups).
+    const companyStints = (td.unitTurns?.results || [])
+      .filter(r => !td.hiddenPropertyIds.has(String(r.property_id)) && inQuarter(r))
+      .map(stintFor).filter(Boolean);
+    const companyAvg = companyStints.length
+      ? companyStints.reduce((a, s) => a + s.days, 0) / companyStints.length
+      : null;
+    const stints = rowsIn(td.unitTurns).filter(inQuarter).map(stintFor).filter(Boolean);
+    // Quarter-end vacancy RATE: prefer our own quarter-end snapshot (counts
+    // every vacant unit, including never-occupied onboardings that have no
+    // move-out record). Move-date reconstruction alone undercounts those, so
+    // it's a clearly-labeled fallback.
+    let actual = null;
+    let rateNote = null;
+    const qEndSnap = (td.monthEnds || []).find(me => me.monthEnd === qTo);
+    if (qEndSnap) {
+      const snapUnits = qEndSnap.units.filter(u => inGroup(u.property_id) && !window.TINER_API.isNonRevUnit(u));
+      const snapUnrented = qEndSnap.vacancy.filter(u => inGroup(u.property_id) && /Unrented/i.test(u.unit_status || '')).length;
+      actual = snapUnits.length > 0 ? (snapUnrented / snapUnits.length) * 100 : null;
+      rateNote = `rate from our ${qEndSnap.snapshotDate} snapshot (${snapUnrented} unrented of ${snapUnits.length} rentable)`;
+    } else {
+      const unitCount = rowsIn(td.units).length;
+      const vacantAtQEnd = new Set(
+        rowsIn(td.unitTurns)
+          .map(stintFor).filter(Boolean)
+          .filter(s => s.moveOut <= qTo && (!s.moveIn || s.moveIn > qTo))
+          .map(s => s.unitId)
+      );
+      actual = unitCount > 0 ? (vacantAtQEnd.size / unitCount) * 100 : null;
+      rateNote = 'rate reconstructed from move dates — undercounts never-occupied units (no snapshot exists for this quarter end)';
+    }
+    kpis.push({
+      id: 'vacancy',
+      label: 'Vacancy rate',
+      desc: 'Quarter-end vacancy rate; days on market rebuilt per move-out from move-out → next move-in dates',
+      source: 'unit_turn_detail (move-outs) + tenant_directory (next move-ins)' + (qEndSnap ? ' + quarter-end snapshot' : ''),
+      target: 2, dir: 'lte', fmtKind: 'pct',
+      targetLabel: '≤ 2%',
+      actual,
+      denomNote: [rateNote, companyAvg != null ? `company avg ${companyAvg.toFixed(0)} days to re-lease for move-outs this quarter` : null]
+        .filter(Boolean).join(' · '),
+      detail: stints.length ? {
+        note: `${stints.length} move-out${stints.length > 1 ? 's' : ''} in the quarter${companyAvg != null ? ` · company average ${companyAvg.toFixed(0)} days to re-lease` : ''} · still-vacant units are measured to today`,
+        columns: ['Unit', 'Moved out', 'Next move-in', 'Days on market'],
+        rows: stints
+          .slice()
+          .sort((a, b) => b.days - a.days)
+          .map(s => [
+            s.unit, s.moveOut, s.moveIn || 'still vacant',
+            `${s.open ? '~' : ''}${s.days}${companyAvg != null && s.days > companyAvg ? ' ⚠ above avg' : ''}`,
+          ]),
+      } : { note: 'No move-outs recorded in this quarter', columns: [], rows: [] },
+    });
   } else {
     const units = rowsIn(td.units);
     const vacRows = rowsIn(td.vacancy).filter(u => /Unrented/i.test(u.unit_status || ''));
