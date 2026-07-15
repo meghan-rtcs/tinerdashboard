@@ -33,12 +33,16 @@ const TEAM_CFG = {
 // Income accounts: revenue = credits − debits. Expense accounts live on the
 // PROPERTY's books (owner pays the fee), so from the management company's
 // side revenue = debits − credits.
+// EXCEPTION — 4120 late fees (kind 'debit'): tenants' late fees are credited
+// to the property's books, then swept to Tiner as a debit. The company's
+// take is the DEBIT side alone (credit − debit nets to ~$0). Verified against
+// the Q2 2026 merit-pay spreadsheets — debit totals match to the penny.
 // gl_account_id values come from AppFolio's chart_of_accounts (verified live
 // 2026-07-13) and MUST match server warmCacheOnBoot's general_ledger shape.
 const COMMISSION_CFG = {
   rate: 0.04,
   accounts: [
-    { number: '4120', glId: 25,  label: 'Late fees',                  kind: 'income'  },
+    { number: '4120', glId: 25,  label: 'Late fees',                  kind: 'debit'   },
     { number: '4020', glId: 23,  label: 'Leasing fees',               kind: 'income'  },
     { number: '6300', glId: 57,  label: 'Leasing fees',               kind: 'expense' },
     { number: '6310', glId: 106, label: 'Lease renewal fees',         kind: 'expense' },
@@ -132,11 +136,11 @@ const TIER_COLOR = { 3: '#1e7d47', 2: '#c9a400', 1: '#d97a1f', 0: '#c0392b' };
 // stored payloads carry only {id, actual, score}. Must stay in sync
 // with the KPI definitions in computeTeamKpis.
 const KPI_META = {
-  delinquency:   { label: 'Delinquency management',      targetLabel: '≥ 99%', fmtKind: 'pct' },
+  delinquency:   { label: 'Delinquency management',      targetLabel: '80–90%', fmtKind: 'pct' },
   vacancy:       { label: 'Vacancy rate',                targetLabel: '≤ 2%',  fmtKind: 'pct' },
   turns:         { label: 'Unit turns ≤ 14 days',        targetLabel: '100%',  fmtKind: 'pct' },
   newTenancyWos: { label: 'Work orders in first 30 days', targetLabel: '0',    fmtKind: 'count' },
-  renewals:      { label: 'Renewals decided on time',    targetLabel: '100%',  fmtKind: 'pct' },
+  renewals:      { label: 'Renewals decided on time',    targetLabel: '≥ 90%', fmtKind: 'pct' },
 };
 
 function fmtActual(v, kind) {
@@ -194,10 +198,10 @@ function computeTeamKpis(td, groupId, opts = {}) {
     kpis.push({
       id: 'delinquency',
       label: 'Delinquency management',
-      desc: '% of occupied units with no delinquent balance',
+      desc: '% of occupied units with no delinquent balance (paid on time) — target range 80–90%',
       source: 'delinquency + unit_vacancy + unit_directory',
-      target: 99, dir: 'gte', fmtKind: 'pct',
-      targetLabel: '≥ 99%',
+      target: 80, dir: 'gte', fmtKind: 'pct',
+      targetLabel: '80–90%',
       actual,
       detail: {
         note: `${delinq.length} delinquent of ${occupied} occupied units`,
@@ -354,8 +358,8 @@ function computeTeamKpis(td, groupId, opts = {}) {
       label: 'Renewals decided on time',
       desc: '% of leases expiring in the next 60 days with renewal action underway (renewed, offer pending, or notice given)',
       source: 'lease_expirations',
-      target: 100, dir: 'gte', fmtKind: 'pct',
-      targetLabel: '100%',
+      target: 90, dir: 'gte', fmtKind: 'pct',
+      targetLabel: '≥ 90%',
       actual,
       detail: {
         note: `${decided.length} decided of ${expiring.length} leases expiring in the next 60 days — undecided listed below`,
@@ -399,7 +403,9 @@ function computeCommission(td, groupId, range) {
     if (!acct) continue;
     const debit = parseFloat(r.debit || 0) || 0;
     const credit = parseFloat(r.credit || 0) || 0;
-    const rev = acct.kind === 'income' ? credit - debit : debit - credit;
+    const rev = acct.kind === 'income' ? credit - debit
+      : acct.kind === 'debit' ? debit
+      : debit - credit;
     byLabel.set(acct.label, (byLabel.get(acct.label) || 0) + rev);
     feeTotal += rev;
   }
@@ -1020,6 +1026,7 @@ function TeamPerformance() {
                       : view?.mode === 'retro'
                         ? `The bonus pool for ${view?.label} comes straight from the general ledger (fully historical). Its KPI gate was rebuilt from AppFolio\u2019s records: unit turns and new-tenancy work orders can be fully reconstructed, but delinquency, vacancy, and renewals are point-in-time measures with no historical view — they\u2019re excluded from the share denominator rather than guessed. Click a scored KPI row to see the records behind it. `
                         : `The bonus pool comes straight from the general ledger (fully historical). KPI scores for ${view?.label} were captured while that quarter was live — these no longer change. Record-level drilldowns are only available for the current quarter. `}
+                  Pool figures use transaction posted dates (the only date filter AppFolio’s API honors); the printed merit-pay sheets use the cash-basis income statement, which re-dates a bill’s discount to its payment date — so Discounts Taken can differ slightly when a bill posts in one quarter and is paid in the next. Late fees count only the debit side of 4120 (the fee swept to Tiner), matching the merit-pay sheets to the penny.
                   Sources: general_ledger (fee accounts 4120, 4020, 6300, 6310, 6090), delinquency, unit_vacancy, unit_directory, unit_turn_detail, tenant_tickler, work_orders, lease_expirations, property_group_directory.
                 </span>
               </div>
