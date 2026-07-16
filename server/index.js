@@ -280,9 +280,6 @@ async function warmCacheOnBoot() {
   // and the cache key hashes the full param object. Must include it here or
   // every "warm" entry sits unreachable in cache while the user pays cold.
   const PAGINATE = { paginate_results: 'false' };
-  // Team Performance tab quarter window (team.jsx :: quarterRange —
-  // quarter start → today, both as UTC ISO dates, same as the browser).
-  const qStart = new Date(today.getFullYear(), Math.floor(today.getMonth() / 3) * 3, 1);
   const JOBS = [
     // Param-less endpoints
     ['property_directory', { ...PAGINATE }],
@@ -302,12 +299,7 @@ async function warmCacheOnBoot() {
     ['unit_vacancy',       { ...PAGINATE }],
     ['delinquency',        { ...PAGINATE }],
     ['lease_expirations',  { ...PAGINATE }],
-    ['tenant_tickler',     { ...PAGINATE, from_date: iso(qStart), to_date: iso(today) }],
     ['tenant_directory',   { ...PAGINATE }],
-    ['work_orders',        { ...PAGINATE, work_order_statuses: '0,1,2,9,3,6,8,12', status_date: 'all' }],
-    // Closed WOs: explicit status window back to Jan 1 (UTC year, matching
-    // the browser) so past quarters of this year are reconstructable.
-    ['work_orders',        { ...PAGINATE, work_order_statuses: '4,5,7', status_date_range_from: `${today.getUTCFullYear()}-01-01` }],
     // General ledger fee accounts for the 4% EPM commission (team.jsx ::
     // COMMISSION_CFG — window = Jan 1 of LAST year so full-last-year
     // commission is viewable). Account ids must match the browser exactly.
@@ -573,7 +565,58 @@ async function ensureTeamPerfTable() {
       PRIMARY KEY (year, quarter)
     )
   `);
+  // Per-EPM (property group) merit percentage override. Default is 4%;
+  // the owner can raise a group to 5% for a given quarter to recognize
+  // exceptional performance. Keyed by group + quarter so past quarters
+  // keep whatever rate was awarded then.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS team_merit_rates (
+      group_id   TEXT NOT NULL,
+      year       INT NOT NULL,
+      quarter    INT NOT NULL,
+      rate       NUMERIC NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (group_id, year, quarter)
+    )
+  `);
 }
+
+// Merit rate overrides: GET returns all of them (client indexes by
+// group/year/quarter); PUT sets one. Only 0.04 and 0.05 are accepted —
+// this is a recognition toggle, not a free-form rate editor.
+app.get('/api/team/merit-rates', requireTeam, async (_req, res) => {
+  try {
+    const r = await pool.query(
+      `SELECT group_id, year, quarter, rate FROM team_merit_rates`
+    );
+    res.json({ rates: r.rows.map(x => ({ groupId: x.group_id, year: x.year, quarter: x.quarter, rate: Number(x.rate) })) });
+  } catch (err) {
+    console.error('[team merit-rates] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/team/merit-rate', requireTeam, express.json(), async (req, res) => {
+  try {
+    const { groupId, year, quarter, rate } = req.body || {};
+    const y = Number(year), q = Number(quarter), r = Number(rate);
+    if (!groupId || typeof groupId !== 'string') return res.status(400).json({ error: 'groupId is required' });
+    if (!Number.isInteger(y) || y < 2020 || y > 2100) return res.status(400).json({ error: 'valid year is required' });
+    if (!Number.isInteger(q) || q < 1 || q > 4) return res.status(400).json({ error: 'quarter must be 1-4' });
+    if (r !== 0.04 && r !== 0.05) return res.status(400).json({ error: 'rate must be 0.04 or 0.05' });
+    await pool.query(
+      `INSERT INTO team_merit_rates (group_id, year, quarter, rate, updated_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (group_id, year, quarter) DO UPDATE
+       SET rate = EXCLUDED.rate, updated_at = NOW()`,
+      [groupId, y, q, r]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[team merit-rate] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
 
 app.post('/api/team/snapshot', requireTeam, express.json({ limit: '2mb' }), async (req, res) => {
   try {

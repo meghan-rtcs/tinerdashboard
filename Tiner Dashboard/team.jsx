@@ -11,9 +11,7 @@
  *  2. Vacancy      — unrented units ÷ rentable units (unit_vacancy + unit_directory).
  *  3. Unit turns   — % of turns completed this quarter within 14 days
  *     (unit_turn_detail.total_days_to_complete).
- *  4. New-tenancy WOs — move-ins this quarter (tenant_tickler) with any work
- *     order created within 30 days of move-in (matched by occupancy, else unit).
- *  5. Renewals     — % of leases expiring in the next 60 days with a decided
+ *  4. Renewals     — % of leases expiring in the next 60 days with a decided
  *     intent (renewed / move-out / MTM) in lease_expirations.
  */
 
@@ -26,10 +24,9 @@ const TEAM_CFG = {
   tokenKey: 'tiner_team_token',
 };
 
-// EPM bonus pool = 4% of quarterly fee revenue from these GL accounts.
-// Each KPI that fully hits its target (Best tier, score 3) unlocks an equal
-// share of that commission — e.g. hit 3 of 5 targets → 3/5 of the 4%.
-// KPIs with no data are excluded from the share denominator.
+// EPM merit pay = 4% (or 5% when awarded by the owner) of quarterly fee
+// revenue from these GL accounts — earned regardless of KPI results.
+// KPI scores are an informational report card only.
 // Income accounts: revenue = credits − debits. Expense accounts live on the
 // PROPERTY's books (owner pays the fee), so from the management company's
 // side revenue = debits − credits.
@@ -139,9 +136,11 @@ const KPI_META = {
   delinquency:   { label: 'Delinquency management',      targetLabel: '80–90%', fmtKind: 'pct' },
   vacancy:       { label: 'Vacancy rate',                targetLabel: '≤ 2%',  fmtKind: 'pct' },
   turns:         { label: 'Unit turns ≤ 14 days',        targetLabel: '100%',  fmtKind: 'pct' },
-  newTenancyWos: { label: 'Work orders in first 30 days', targetLabel: '0',    fmtKind: 'count' },
   renewals:      { label: 'Renewals decided on time',    targetLabel: '≥ 90%', fmtKind: 'pct' },
 };
+// KPIs removed from the job description — dropped from live scoring AND
+// filtered out of frozen snapshots captured before the removal.
+const RETIRED_KPI_IDS = new Set(['newTenancyWos']);
 
 function fmtActual(v, kind) {
   if (v == null) return 'No data';
@@ -149,12 +148,10 @@ function fmtActual(v, kind) {
   return `${v.toFixed(1)}%`;
 }
 
-// Compute the 5 KPIs for one group id ('all' = every property group).
+// Compute the 4 KPIs for one group id ('all' = every property group).
 // opts.range overrides the quarter window; opts.retro = rebuilding a PAST
-// quarter from historical records — point-in-time KPIs (delinquency,
-// vacancy, renewals) can't be back-dated and are excluded (actual: null),
-// and move-ins come from tenant_directory instead of the tickler (which
-// ignores date params and only shows the current window).
+// quarter from historical records where the live source can't be back-dated
+// (each KPI's retro branch documents its own reconstruction).
 function computeTeamKpis(td, groupId, opts = {}) {
   const A = window.TINER_API;
   const retro = !!opts.retro;
@@ -455,78 +452,7 @@ function computeTeamKpis(td, groupId, opts = {}) {
     });
   }
 
-  /* 4 — Work orders in first 30 days of new tenancy */
-  {
-    // Live: tickler move-in events for the current window. Retro: the
-    // tickler ignores date params, so rebuild move-ins from tenant_directory
-    // (move_in date, deduped by occupancy — one row per co-tenant). Honest
-    // caveat: tenant_directory only lists CURRENT/notice tenants, so anyone
-    // who moved in that quarter and has since left is not counted.
-    const moveIns = retro
-      ? (() => {
-          const seen = new Set();
-          return rowsIn(td.tenantDir).filter(r => {
-            const d = String(r.move_in || '').slice(0, 10);
-            if (!d || d < qFrom || d > qTo) return false;
-            const oid = String(r.occupancy_id || '');
-            if (oid && seen.has(oid)) return false;
-            if (oid) seen.add(oid);
-            return true;
-          }).map(r => ({
-            tenant: r.tenant || [r.first_name, r.last_name].filter(Boolean).join(' '),
-            property_name: r.property_name || r.property,
-            move_in_date: r.move_in,
-            occupancy_id: r.occupancy_id,
-            unit_id: r.unit_id,
-            property_id: r.property_id,
-          }));
-        })()
-      : rowsIn(td.tickler).filter(r =>
-          /^move.?in$/i.test(String(r.event || '').trim()) &&
-          r.move_in_date && String(r.move_in_date).slice(0, 10) >= qFrom && String(r.move_in_date).slice(0, 10) <= qTo
-        );
-    const wos = rowsIn(td.workOrders);
-    const addDays = (isoD, n) => {
-      const d = new Date(isoD + 'T00:00:00'); d.setDate(d.getDate() + n);
-      return d.toISOString().slice(0, 10);
-    };
-    const flagged = [];
-    for (const mi of moveIns) {
-      const start = String(mi.move_in_date).slice(0, 10);
-      const end = addDays(start, 30);
-      const hits = wos.filter(w => {
-        const created = String(w.created_at || '').slice(0, 10);
-        if (!created || created < start || created > end) return false;
-        if (mi.occupancy_id && w.occupancy_id) return String(w.occupancy_id) === String(mi.occupancy_id);
-        if (mi.unit_id && w.unit_id) return String(w.unit_id) === String(mi.unit_id);
-        return false;
-      });
-      if (hits.length) flagged.push({ mi, hits });
-    }
-    const actual = moveIns.length > 0 ? flagged.length : null;
-    kpis.push({
-      id: 'newTenancyWos',
-      label: 'Work orders in first 30 days',
-      desc: 'New move-ins this quarter with any work order within 30 days',
-      source: retro ? 'tenant_directory × work_orders (matched by occupancy/unit)' : 'tenant_tickler × work_orders (matched by occupancy/unit)',
-      target: 0, dir: 'lte', fmtKind: 'count',
-      targetLabel: '0',
-      actual,
-      denomNote: moveIns.length > 0
-        ? `of ${moveIns.length} move-ins${retro ? ' on record (current tenants)' : ' this quarter'}`
-        : (retro ? 'no move-ins on record for this period' : 'no move-ins yet this quarter'),
-      detail: {
-        note: `${flagged.length} of ${moveIns.length} move-ins had a work order within 30 days${retro ? ' (rebuilt from tenant records — tenants who have since left are not counted)' : ''}`,
-        columns: ['Tenant', 'Property', 'Move-in', 'First WO', 'WO description'],
-        rows: flagged.map(({ mi, hits }) => [
-          mi.tenant || '—', mi.property_name || mi.property || '—', String(mi.move_in_date).slice(0, 10),
-          String(hits[0].created_at || '').slice(0, 10), (hits[0].service_request_description || hits[0].job_description || '—').slice(0, 80),
-        ]),
-      },
-    });
-  }
-
-  /* 5 — Lease renewals decided before expiration */
+  /* 4 — Lease renewals decided before expiration */
   if (retro) {
     // Rebuilt from tenant_directory lease dates, per policy: a lease that
     // expired in the quarter is scored by whether its renewal was decided
@@ -621,9 +547,11 @@ function computeTeamKpis(td, groupId, opts = {}) {
   return { kpis, earned, possible, scorePct: possible > 0 ? (earned / possible) * 100 : null };
 }
 
-// 4% commission for one group over a posted-date range, from the GL rows of
-// the configured fee accounts. Returns per-category totals for the breakdown.
-function computeCommission(td, groupId, range) {
+// Merit incentive for one group over a posted-date range, from the GL rows
+// of the configured fee accounts. Returns per-category totals for the
+// breakdown. `rate` defaults to 4%; the owner can raise a group's quarter
+// to 5% to recognize exceptional performance (stored server-side).
+function computeCommission(td, groupId, range, rate) {
   const hidden = td.hiddenPropertyIds;
   const groupSets = td.propertyGroupIdx;
   const inGroup = (pid) => {
@@ -653,17 +581,17 @@ function computeCommission(td, groupId, range) {
   }
   const categories = [...new Set(COMMISSION_CFG.accounts.map(a => a.label))]
     .map(label => ({ label, amount: byLabel.get(label) || 0 }));
-  return { feeTotal, commission: feeTotal * COMMISSION_CFG.rate, categories };
+  const r = rate || COMMISSION_CFG.rate;
+  return { feeTotal, rate: r, commission: feeTotal * r, categories };
 }
 
-// KPI gate: each KPI that fully hits its target (score 3 = Best) unlocks an
-// equal share of the commission. KPIs with no data are excluded entirely.
-// Returns {hits, eligible, share} — share is null when nothing is scoreable
-// (e.g. last year, where KPI history doesn't exist).
-function kpiGate(kpis) {
+// KPI summary for the report card: how many scoreable KPIs fully hit their
+// target (score 3 = Best). Informational only — merit pay is NOT gated on
+// KPIs; the EPM earns the incentive on portfolio revenue regardless.
+function kpiHits(kpis) {
   const eligible = (kpis || []).filter(k => k.score != null);
   const hits = eligible.filter(k => k.score === 3).length;
-  return { hits, eligible: eligible.length, share: eligible.length ? hits / eligible.length : null };
+  return { hits, eligible: eligible.length };
 }
 
 /* ── Data hook ───────────────────────────────────────────────────────── */
@@ -676,7 +604,6 @@ function useTeamData(unlocked) {
     setState(s => ({ ...s, loading: true, error: null }));
     try {
       const A = window.TINER_API;
-      const { from: qFrom, to: qTo } = quarterRange();
       // lease_expirations ignores from/to and returns ~7 months out — fetch plain.
       const raw = await (async () => {
         const jobs = {
@@ -687,26 +614,9 @@ function useTeamData(unlocked) {
           delinquency: A.fetchReport('delinquency', {}),
           unitTurns:   A.fetchReport('unit_turn_detail', {}),
           leaseExp:    A.fetchReport('lease_expirations', {}),
-          tickler:     A.fetchReport('tenant_tickler', { from_date: qFrom, to_date: qTo }),
-          // tenant_directory: move_in dates for every current/notice tenant —
-          // the only way to rebuild past quarters' move-ins (the tickler
-          // ignores date params and only shows the current window).
+          // tenant_directory: lease + move-in dates for every current/notice
+          // tenant — the source for rebuilding past quarters' renewals.
           tenantDir:   A.fetchReport('tenant_directory', {}),
-          // A WO counts against the first-30-days KPI no matter what state it
-          // ended up in, so we need every WO created this year. The report
-          // ignores from/to date params and status_date=all across ALL
-          // statuses is ~49k rows — too heavy. Complete coverage without the
-          // weight: (a) every ACTIVE WO with status_date=all (small set), and
-          // (b) closed WOs with a status-date window from Jan 1 — a WO
-          // created this year that's now closed was closed this year, so its
-          // status date is always inside that window.
-          workOrdersActive: A.fetchReport('work_orders', { work_order_statuses: '0,1,2,9,3,6,8,12', status_date: 'all' }),
-          // Closed WOs with an explicit status-date window back to Jan 1 —
-          // wider than the report's default 3 months, so WOs created (and
-          // closed) in earlier quarters of this year are reconstructable.
-          // MUST stay in sync with server warmCacheOnBoot (cache key = exact
-          // param hash).
-          workOrdersClosed: A.fetchReport('work_orders', { work_order_statuses: '4,5,7', status_date_range_from: `${new Date().getUTCFullYear()}-01-01` }),
           // GL fee accounts for the 4% commission, back to Jan 1 of LAST
           // year (so last year's commission is viewable). NOTE: this report
           // ignores from/to date params — posted_on_from is the honored one.
@@ -720,18 +630,6 @@ function useTeamData(unlocked) {
           if (settled[i].status === 'rejected') throw new Error(`Failed to load ${k}: ${settled[i].reason?.message || settled[i].reason}`);
           out[k] = settled[i].value;
         });
-        // Merge active + closed into one WO set, deduped by work_order_id.
-        const seen = new Set();
-        const merged = [];
-        for (const w of [...(out.workOrdersActive?.results || []), ...(out.workOrdersClosed?.results || [])]) {
-          const id = String(w.work_order_id || w.work_order_number || '');
-          if (id && seen.has(id)) continue;
-          if (id) seen.add(id);
-          merged.push(w);
-        }
-        out.workOrders = { results: merged };
-        delete out.workOrdersActive;
-        delete out.workOrdersClosed;
         return out;
       })();
 
@@ -783,9 +681,19 @@ function useTeamData(unlocked) {
         console.warn('[team] vacancy first-seen unavailable:', err.message || err);
       }
 
+      // Merit-rate overrides (4% default, 5% for exceptional quarters).
+      // Map key: `${groupId}|${year}|${quarter}` → rate. Non-fatal.
+      const meritRates = new Map();
+      try {
+        const mr = await teamFetch('/api/team/merit-rates');
+        for (const x of (mr.rates || [])) meritRates.set(`${x.groupId}|${x.year}|${x.quarter}`, x.rate);
+      } catch (err) {
+        console.warn('[team] merit rates unavailable:', err.message || err);
+      }
+
       setState({
         loading: false, error: null,
-        td: { ...raw, monthEnds, monthEndsError, vacFirstSeen, hiddenPropertyIds, propertyGroupIdx, groups, loadedAt: new Date() },
+        td: { ...raw, monthEnds, monthEndsError, vacFirstSeen, meritRates, hiddenPropertyIds, propertyGroupIdx, groups, loadedAt: new Date() },
       });
     } catch (err) {
       console.error('[team] load failed:', err);
@@ -925,7 +833,12 @@ function TeamDrillModal({ kpi, onClose }) {
 function QuarterTrend({ snapshots, groupId }) {
   const pts = (snapshots || []).map(s => {
     const g = s.payload?.groups?.[groupId];
-    return { label: quarterLabel(s.year, s.quarter), pct: g && g.possible > 0 ? (g.earned / g.possible) * 100 : null };
+    if (!g) return { label: quarterLabel(s.year, s.quarter), pct: null };
+    // Recompute without retired KPIs so old snapshots match the quarter views.
+    const live = (g.kpis || []).filter(k => !RETIRED_KPI_IDS.has(k.id));
+    const earned = live.reduce((a, k) => a + (k.score != null ? k.score : 0), 0);
+    const possible = live.filter(k => k.score != null).length * 3;
+    return { label: quarterLabel(s.year, s.quarter), pct: possible > 0 ? (earned / possible) * 100 : null };
   }).filter(p => p.pct != null);
   if (pts.length === 0) {
     return <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>Trend builds as quarters are captured — this quarter is the first data point.</div>;
@@ -952,6 +865,9 @@ function TeamPerformance() {
   const [period, setPeriod] = useStateT('q' + currentQuarter().quarter);
   const [drill, setDrill] = useStateT(null);
   const [snapshots, setSnapshots] = useStateT(null);
+  // Merit-rate changes made this session (groupId|year|quarter → rate),
+  // layered over the server-stored map so toggles reflect instantly.
+  const [rateEdits, setRateEdits] = useStateT(() => new Map());
   // Canonical quarter comes back from the server (America/Los_Angeles) with
   // each snapshot upsert; the client-local value is only the initial guess.
   const [serverQuarter, setServerQuarter] = useStateT(null);
@@ -1002,19 +918,38 @@ function TeamPerformance() {
   const money = (v) => v == null ? '—' : `$${v.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 
   // ── Period view model ──────────────────────────────────────────────
-  // The BONUS is always the 4% commission on fee revenue, computed straight
-  // from the general ledger for the viewed period (past or present — the
-  // ledger is fully historical). KPIs are a performance report card:
+  // MERIT PAY is the EPM's incentive on the actual revenue their portfolio
+  // generated — 4% (or 5% when the owner awards it for exceptional
+  // performance) of the four qualifying fee categories, computed straight
+  // from the general ledger for the viewed period. It is earned regardless
+  // of KPI results. KPIs are a separate performance report card:
   // current quarter = live; past quarters of this year = snapshot if
-  // captured, else rebuilt (turns + new-tenancy WOs only — point-in-time
-  // KPIs are excluded, see computeTeamKpis). Last year = commission only
+  // captured, else rebuilt from records. Last year = merit pay only
   // (KPI history doesn't reach back).
   const periodNum = /^q[1-4]$/.test(period) ? Number(period.slice(1)) : null;
   const snapGroup = (y, q) => {
     const s = (snapshots || []).find(x => x.year === y && x.quarter === q);
     return s?.payload?.groups?.[groupId] || null;
   };
-  const commissionFor = (y, q) => td ? computeCommission(td, groupId, quarterRangeFor(y, q)) : null;
+  // Merit-rate override lookup: server-stored map, layered with any change
+  // made in this session (rateEdits) so the UI updates instantly.
+  const rateFor = (y, q) => {
+    const key = `${groupId}|${y}|${q}`;
+    if (rateEdits.has(key)) return rateEdits.get(key);
+    return (td?.meritRates && td.meritRates.get(key)) || COMMISSION_CFG.rate;
+  };
+  const saveRate = async (y, q, rate) => {
+    const key = `${groupId}|${y}|${q}`;
+    const prev = rateFor(y, q);
+    setRateEdits(m => new Map(m).set(key, rate));
+    try {
+      await teamFetch('/api/team/merit-rate', { method: 'PUT', body: JSON.stringify({ groupId, year: y, quarter: q, rate }) });
+    } catch (e) {
+      setRateEdits(m => new Map(m).set(key, prev));
+      alert('Could not save merit rate: ' + (e.message || e));
+    }
+  };
+  const commissionFor = (y, q) => td ? computeCommission(td, groupId, quarterRangeFor(y, q), rateFor(y, q)) : null;
   // KPI report card for one quarter of THIS year →
   // {source, earned, possible, scorePct, kpis} (earned/possible = score points).
   const quarterView = (q) => {
@@ -1024,10 +959,15 @@ function TeamPerformance() {
     if (q > quarter) return null;   // hasn't started yet
     const g = snapGroup(year, q);
     if (g) {
-      const kpis = (g.kpis || []).map(k => ({ ...(KPI_META[k.id] || { label: k.id }), ...k, detail: null }));
+      // Retired KPIs (removed from the job description) are dropped from
+      // frozen snapshots too — earned/possible are recomputed without them.
+      const live = (g.kpis || []).filter(k => !RETIRED_KPI_IDS.has(k.id));
+      const kpis = live.map(k => ({ ...(KPI_META[k.id] || { label: k.id }), ...k, detail: null }));
+      const earned = live.reduce((a, k) => a + (k.score != null ? k.score : 0), 0);
+      const possible = live.filter(k => k.score != null).length * 3;
       return {
-        source: 'snapshot', earned: g.earned, possible: g.possible,
-        scorePct: g.possible > 0 ? (g.earned / g.possible) * 100 : null, kpis,
+        source: 'snapshot', earned, possible,
+        scorePct: possible > 0 ? (earned / possible) * 100 : null, kpis,
       };
     }
     if (!td) return null;
@@ -1046,33 +986,33 @@ function TeamPerformance() {
         : qv.source === 'snapshot' ? quarterLabel(year, periodNum)
         : `${quarterLabel(year, periodNum)} (KPIs rebuilt from records)`;
       const commission = commissionFor(year, periodNum);
-      const gate = kpiGate(qv.kpis);
+      const gate = kpiHits(qv.kpis);
       return {
         mode: qv.source === 'live' ? 'live' : qv.source === 'retro' ? 'retro' : 'quarter',
         label, scorePct: qv.scorePct, kpis: qv.kpis,
         commission, gate,
-        bonus: commission && gate.share != null ? commission.commission * gate.share : null,
+        rateQuarter: { year, quarter: periodNum },
+        bonus: commission ? commission.commission : null,
       };
     }
-    // Year views: commission per quarter from the ledger; the KPI gate needs
-    // scores, which only exist for this year (no honest KPI history earlier).
+    // Year views: merit pay per quarter from the ledger (each quarter uses
+    // its own stored rate); KPI scores only exist for this year.
     const Y = period === 'lastyear' ? year - 1 : year;
     const lastQ = Y === year ? quarter : 4;
     const rows = [];
     for (let q = 1; q <= lastQ; q++) {
       const com = commissionFor(Y, q);
       const qv = Y === year ? quarterView(q) : null;
-      const gate = qv ? kpiGate(qv.kpis) : { hits: 0, eligible: 0, share: null };
+      const gate = qv ? kpiHits(qv.kpis) : { hits: 0, eligible: 0 };
       rows.push({
         quarter: q, source: qv ? qv.source : null,
         scorePct: qv ? qv.scorePct : null,
         commission: com, gate,
-        bonus: com && gate.share != null ? com.commission * gate.share : null,
+        bonus: com ? com.commission : null,
       });
     }
     const totalCommission = rows.reduce((a, r) => a + (r.commission?.commission || 0), 0);
     const totalFees = rows.reduce((a, r) => a + (r.commission?.feeTotal || 0), 0);
-    const bonusRows = rows.filter(r => r.bonus != null);
     const catTotals = new Map();
     for (const r of rows) for (const c of (r.commission?.categories || [])) {
       catTotals.set(c.label, (catTotals.get(c.label) || 0) + c.amount);
@@ -1081,8 +1021,8 @@ function TeamPerformance() {
     return {
       mode: 'year', label: `Full year ${Y}`, quarters: rows,
       scorePct: scored.length ? scored.reduce((a, r) => a + r.scorePct, 0) / scored.length : null,
-      gate: { hits: rows.reduce((a, r) => a + r.gate.hits, 0), eligible: rows.reduce((a, r) => a + r.gate.eligible, 0), share: null },
-      bonus: bonusRows.length ? bonusRows.reduce((a, r) => a + r.bonus, 0) : null,
+      gate: { hits: rows.reduce((a, r) => a + r.gate.hits, 0), eligible: rows.reduce((a, r) => a + r.gate.eligible, 0) },
+      bonus: totalCommission,
       commission: {
         commission: totalCommission, feeTotal: totalFees,
         categories: [...catTotals.entries()].map(([label, amount]) => ({ label, amount })),
@@ -1096,7 +1036,7 @@ function TeamPerformance() {
         <div>
           <h1 className="page-title">Team Performance — {view ? view.label : quarterLabel(year, quarter)}</h1>
           <p className="page-sub">
-            {TEAM_CFG.roleLabel} · bonus pool = 4% of quarterly fee revenue (late fees, leasing fees, renewal fees, preferred-vendor discounts) · each KPI target hit unlocks an equal share
+            {TEAM_CFG.roleLabel} · merit pay = 4% of quarterly fee revenue (late fees, leasing fees, renewal fees, preferred-vendor discounts), earned on portfolio revenue regardless of KPI results · 5% can be awarded for exceptional performance
           </p>
         </div>
         <div className="toolbar">
@@ -1181,19 +1121,42 @@ function TeamPerformance() {
                 <ScoreRing pct={view?.scorePct}/>
                 <div>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                    {view?.mode === 'live' ? 'Quarter-to-date bonus unlocked' : view?.mode === 'year' ? 'Year total bonus unlocked' : 'Quarter bonus unlocked'} · {groupObj.label}
+                    {view?.mode === 'live' ? 'Quarter-to-date merit pay' : view?.mode === 'year' ? 'Year total merit pay' : 'Quarter merit pay'} · {groupObj.label}
                   </div>
                   <div style={{ fontSize: 30, fontWeight: 800, marginTop: 4 }}>
                     {view?.bonus != null ? `$${view.bonus.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
                     <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-muted)' }}>
                       {view?.mode === 'year'
-                        ? <React.Fragment> of {money(view?.commission?.commission)} pool ({view?.gate ? `${view.gate.hits} of ${view.gate.eligible}` : '—'} KPI targets hit across quarters)</React.Fragment>
-                        : <React.Fragment> = {view?.gate ? `${view.gate.hits} of ${view.gate.eligible}` : '—'} KPI targets hit × {money(view?.commission?.commission)} pool</React.Fragment>}
+                        ? <React.Fragment> = each quarter's rate × its fee revenue</React.Fragment>
+                        : <React.Fragment> = {view?.commission ? `${(view.commission.rate * 100).toFixed(0)}%` : '—'} of {money(view?.commission?.feeTotal)} in fees</React.Fragment>}
                     </span>
                   </div>
-                  <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
-                    Pool = 4% of {money(view?.commission?.feeTotal)} in fees
-                  </div>
+                  {view?.rateQuarter && groupId !== 'all' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                      <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Merit rate</span>
+                      {[0.04, 0.05].map(r => (
+                        <button
+                          key={r}
+                          onClick={() => saveRate(view.rateQuarter.year, view.rateQuarter.quarter, r)}
+                          style={{
+                            border: '1px solid var(--border)', borderRadius: 20, padding: '3px 12px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer',
+                            background: view?.commission?.rate === r ? 'var(--accent, #1e7d47)' : 'var(--surface)',
+                            color: view?.commission?.rate === r ? '#fff' : 'var(--text)',
+                          }}
+                        >
+                          {(r * 100).toFixed(0)}%
+                        </button>
+                      ))}
+                      {view?.commission?.rate === 0.05 && (
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>exceptional-performance award for this quarter</span>
+                      )}
+                    </div>
+                  )}
+                  {view?.rateQuarter && groupId === 'all' && (
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                      Select a specific property group to set its merit rate (4% or 5%).
+                    </div>
+                  )}
                   {view?.commission && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 16px', marginTop: 8, fontSize: 13 }}>
                       {view.commission.categories.map(c => (
@@ -1205,9 +1168,7 @@ function TeamPerformance() {
                     </div>
                   )}
                   <div style={{ fontSize: 13.5, color: 'var(--text-muted)', marginTop: 8 }}>
-                    <React.Fragment>
-                      <span>Each KPI that fully hits its target (<span style={{ fontSize: 11.5, fontWeight: 700, color: '#fff', background: TIER_COLOR[3], borderRadius: 20, padding: '2px 9px' }}>{TIER_LABEL[3]}</span>) unlocks an equal share of the pool. Lower tiers don't count; KPIs with no data are excluded.</span>
-                    </React.Fragment>
+                    <span>Merit pay is earned on portfolio revenue regardless of KPI results. The scores below show where targets were hit (<span style={{ fontSize: 11.5, fontWeight: 700, color: '#fff', background: TIER_COLOR[3], borderRadius: 20, padding: '2px 9px' }}>{TIER_LABEL[3]}</span>), exceeded expectations, or left room to earn more{view?.gate ? ` — ${view.gate.hits} of ${view.gate.eligible} targets fully hit` : ''}.</span>
                   </div>
                 </div>
                 <div>
@@ -1222,7 +1183,7 @@ function TeamPerformance() {
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5 }}>
                     <thead>
                       <tr style={{ background: 'var(--surface-alt, #faf9f7)' }}>
-                        {['Quarter', 'Bonus unlocked', 'Pool (4%)', 'Fee revenue', 'Targets hit'].map(h => (
+                        {['Quarter', 'Merit pay', 'Rate', 'Fee revenue', 'Targets hit'].map(h => (
                           <th key={h} style={{ textAlign: h === 'Quarter' ? 'left' : 'right', padding: '10px 16px', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)', borderBottom: '1px solid var(--border)' }}>{h}</th>
                         ))}
                       </tr>
@@ -1239,7 +1200,7 @@ function TeamPerformance() {
                               {r.bonus != null ? `$${r.bonus.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>
-                              {r.commission ? `$${r.commission.commission.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                              {r.commission ? `${(r.commission.rate * 100).toFixed(0)}%` : '—'}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{money(r.commission?.feeTotal)}</td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{r.gate.eligible ? `${r.gate.hits} of ${r.gate.eligible}` : '—'}</td>
@@ -1285,14 +1246,14 @@ function TeamPerformance() {
               <div className="note-strip">
                 <span>
                   {view?.mode === 'live'
-                    ? `Quarter-to-date view — the bonus pool and KPI scores keep accumulating as data syncs until ${quarterLabel(year, quarter)} closes. Click any KPI row to see the records behind it. `
+                    ? `Quarter-to-date view — merit pay and KPI scores keep accumulating as data syncs until ${quarterLabel(year, quarter)} closes. Merit pay is earned on portfolio revenue regardless of KPI results; the scores are a performance report card. Click any KPI row to see the records behind it. `
                     : view?.mode === 'year'
-                      ? 'Year totals combine every quarter — each quarter\u2019s pool comes straight from the general ledger and its unlocked share from that quarter\u2019s KPI targets (the current quarter keeps moving until it closes; quarters with no KPI records show the pool but no unlocked amount). '
+                      ? 'Year totals combine every quarter — each quarter\u2019s merit pay comes straight from the general ledger at that quarter\u2019s rate (4%, or 5% when awarded). KPI scores are a separate report card and don\u2019t change the pay. '
                       : view?.mode === 'retro'
-                        ? `The bonus pool for ${view?.label} comes straight from the general ledger (fully historical). Its KPI gate was rebuilt from AppFolio\u2019s records: unit turns and new-tenancy work orders can be fully reconstructed, but delinquency, vacancy, and renewals are point-in-time measures with no historical view — they\u2019re excluded from the share denominator rather than guessed. Click a scored KPI row to see the records behind it. `
-                        : `The bonus pool comes straight from the general ledger (fully historical). KPI scores for ${view?.label} were captured while that quarter was live — these no longer change. Record-level drilldowns are only available for the current quarter. `}
-                  Pool figures use transaction posted dates (the only date filter AppFolio’s API honors); the printed merit-pay sheets use the cash-basis income statement, which re-dates a bill’s discount to its payment date — so Discounts Taken can differ slightly when a bill posts in one quarter and is paid in the next. Late fees count only the debit side of 4120 (the fee swept to Tiner), matching the merit-pay sheets to the penny.
-                  Sources: general_ledger (fee accounts 4120, 4020, 6300, 6310, 6090), delinquency, unit_vacancy, unit_directory, unit_turn_detail, tenant_tickler, work_orders, lease_expirations, property_group_directory.
+                        ? `Merit pay for ${view?.label} comes straight from the general ledger (fully historical) and is earned regardless of KPI results. The KPI report card was rebuilt from AppFolio\u2019s records where the live source can\u2019t be back-dated. Click a scored KPI row to see the records behind it. `
+                        : `Merit pay comes straight from the general ledger (fully historical) and is earned regardless of KPI results. KPI scores for ${view?.label} were captured while that quarter was live — these no longer change. Record-level drilldowns are only available for the current quarter. `}
+                  Pay figures use transaction posted dates (the only date filter AppFolio’s API honors); the printed merit-pay sheets use the cash-basis income statement, which re-dates a bill’s discount to its payment date — so Discounts Taken can differ slightly when a bill posts in one quarter and is paid in the next. Late fees count only the debit side of 4120 (the fee swept to Tiner), matching the merit-pay sheets to the penny.
+                  Sources: general_ledger (fee accounts 4120, 4020, 6300, 6310, 6090), delinquency, unit_vacancy, unit_directory, unit_turn_detail, tenant_directory, lease_expirations, property_group_directory.
                 </span>
               </div>
             </React.Fragment>

@@ -41,9 +41,11 @@ description: Reports that ignore parameters or expose only partial data — veri
   To rebuild past move-ins, use `tenant_directory` (`move_in` per tenant,
   dedupe by `occupancy_id`); caveat: it only lists current/notice tenants,
   so past move-ins who already left are invisible.
-- Retro-scoring past quarters: only turns + new-tenancy WOs are honestly
-  reconstructable; delinquency/vacancy/renewals are point-in-time with no
-  history — exclude them from past-quarter scoreable totals, never fake them.
+- Retro-scoring past quarters: turns (unit_turn_detail) and renewals
+  (lease_expirations renewal dates) are honestly reconstructable;
+  delinquency/vacancy are point-in-time with no history — exclude them from
+  past-quarter scoreable totals, never fake them. (New-tenancy WOs KPI was
+  retired 2026-07-16 — filter via RETIRED_KPI_IDS in old snapshots.)
   `unit_turn_detail` history starts ~2025-06, so 2025 and earlier can't be
   rebuilt.
 

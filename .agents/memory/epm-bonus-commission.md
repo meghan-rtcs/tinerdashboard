@@ -1,14 +1,15 @@
 ---
-name: EPM bonus = 4% fee-revenue commission
-description: Bonus semantics for the Team Performance tab — 4% commission pool, gated by KPI targets (each hit unlocks an equal share).
+name: EPM merit pay = 4-5% fee-revenue commission
+description: Merit-pay semantics for the Team Performance tab — 4% commission on fee revenue earned regardless of KPIs; owner can award 5% per group per quarter.
 ---
 
-The EPM bonus POOL is a 4% commission on quarterly fee revenue. Each KPI
-that FULLY hits its target (Best tier, score 3 — lower tiers do not count)
-unlocks an equal share of the pool (hit 3 of 5 → 3/5 of the commission).
-KPIs with no data are excluded from the share denominator; if nothing is
-scoreable (e.g. 2025 quarters) the unlocked amount is honestly null while
-the pool still shows. Never reintroduce fixed dollar payouts per KPI.
+EPM merit pay is a commission on quarterly fee revenue, earned REGARDLESS
+of KPI results (owner reframed 2026-07-16: KPI scores are a report card
+only, never a payout gate — do not reintroduce KPI gating or fixed dollar
+payouts per KPI). Base rate 4%; the owner can award 5% for exceptional
+performance per group per quarter (team_merit_rates table; rate values
+restricted to 0.04/0.05). The retired "work orders in first 30 days" KPI
+is filtered from old snapshots via RETIRED_KPI_IDS when recomputing scores.
 
 Fee accounts (chart_of_accounts, verified live 2026-07-13): 4120 Late Fee
 (DEBIT side only — see below), 4020 Leasing Fee Income (income), 6300
@@ -28,8 +29,8 @@ param exists on general_ledger or income_statement_date_range (probed
 2026-07-15). Gap is quarter-boundary timing only (~2–11% in Q2 2026).
 
 **Why:** owner clarified (2026-07-14) the 4% commission replaces the
-$1,000/quarter placeholder, and that KPIs gate it: each target hit unlocks
-a share, only the top tier counts.
+$1,000/quarter placeholder; on 2026-07-16 the owner clarified it is merit
+pay earned regardless of KPIs, with a per-quarter 5% award option.
 
 **How to apply:** any bonus/commission math must come from general_ledger
 rows for those accounts filtered by post_date + property group. Old quarter
