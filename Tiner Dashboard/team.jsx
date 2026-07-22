@@ -136,7 +136,7 @@ const KPI_META = {
   delinquency:   { label: 'Delinquency management',      targetLabel: '80–90%', fmtKind: 'pct' },
   vacancy:       { label: 'Vacancy rate',                targetLabel: '≤ 2%',  fmtKind: 'pct' },
   turns:         { label: 'Unit turns ≤ 14 days',        targetLabel: '100%',  fmtKind: 'pct' },
-  renewals:      { label: 'Renewals decided on time',    targetLabel: '≥ 90%', fmtKind: 'pct' },
+  renewals:      { label: 'Renewals decided on time',    targetLabel: '75–80%', fmtKind: 'pct' },
 };
 // KPIs removed from the job description — dropped from live scoring AND
 // filtered out of frozen snapshots captured before the removal.
@@ -487,10 +487,10 @@ function computeTeamKpis(td, groupId, opts = {}) {
     kpis.push({
       id: 'renewals',
       label: 'Renewals decided on time',
-      desc: '% of leases expiring in the quarter renewed before expiration — rebuilt from tenant lease dates (renewal start = old expiry; holdovers count as undecided)',
+      desc: '% of leases expiring in the quarter renewed before expiration — rebuilt from tenant lease dates (renewal start = old expiry; holdovers count as undecided) — target range 75–80%',
       source: 'tenant_directory (lease_from / lease_to / last_lease_renewal)',
-      target: 90, dir: 'gte', fmtKind: 'pct',
-      targetLabel: '≥ 90%',
+      target: 75, dir: 'gte', fmtKind: 'pct',
+      targetLabel: '75–80%',
       actual,
       denomNote: denom > 0
         ? `${onTime.length} on time of ${renewals.length} renewal${renewals.length === 1 ? '' : 's'} + ${holdovers.length} holdover${holdovers.length === 1 ? '' : 's'}`
@@ -524,10 +524,10 @@ function computeTeamKpis(td, groupId, opts = {}) {
     kpis.push({
       id: 'renewals',
       label: 'Renewals decided on time',
-      desc: '% of leases expiring in the next 60 days with renewal action underway (renewed, offer pending, or notice given)',
+      desc: '% of leases expiring in the next 60 days with renewal action underway (renewed, offer pending, or notice given) — target range 75–80%',
       source: 'lease_expirations',
-      target: 90, dir: 'gte', fmtKind: 'pct',
-      targetLabel: '≥ 90%',
+      target: 75, dir: 'gte', fmtKind: 'pct',
+      targetLabel: '75–80%',
       actual,
       detail: {
         note: `${decided.length} decided of ${expiring.length} leases expiring in the next 60 days — undecided listed below`,
