@@ -579,7 +579,230 @@ async function ensureTeamPerfTable() {
       PRIMARY KEY (group_id, year, quarter)
     )
   `);
+
+  // ── Year-end bonus ────────────────────────────────────────────────────
+  // Separate from quarterly merit pay: this is the annual discretionary
+  // bonus for ALL staff, scored subjectively by a manager rather than
+  // computed from AppFolio. Roster is maintained by hand here because
+  // AppFolio has no employee record for non-EPM staff (accounting, HR,
+  // maintenance coordinators, VAs).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS bonus_employees (
+      id              SERIAL PRIMARY KEY,
+      name            TEXT NOT NULL,
+      role            TEXT,
+      hire_date       DATE,
+      target_amount   NUMERIC,
+      spot_bonus_paid NUMERIC NOT NULL DEFAULT 0,
+      active          BOOLEAN NOT NULL DEFAULT TRUE,
+      updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  // One row per employee per year. payload = {scores, comments, note,
+  // eligibilityOverride}. JSONB rather than a column per category so the
+  // rubric can change without a migration.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS bonus_scores (
+      year        INT NOT NULL,
+      employee_id INT NOT NULL REFERENCES bonus_employees(id) ON DELETE CASCADE,
+      payload     JSONB NOT NULL,
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (year, employee_id)
+    )
+  `);
+  // Per-year settings: model, pool amount, tenure tiers, eligibility rules,
+  // finalizedAt. Keyed by year so last year's rules stay as they were.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS bonus_config (
+      year       INT PRIMARY KEY,
+      payload    JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
 }
+
+/* ── Year-end bonus endpoints ──────────────────────────────────────────
+ * All behind requireTeam (same password as Team Performance) because this
+ * is compensation data. A year with finalizedAt set is read-only: writes
+ * are rejected server-side, not just hidden in the UI. */
+
+function bonusYearParam(v) {
+  const y = Number(v);
+  if (!Number.isInteger(y) || y < 2020 || y > 2100) return null;
+  return y;
+}
+
+async function bonusYearFinalized(year) {
+  const r = await pool.query(`SELECT payload FROM bonus_config WHERE year = $1`, [year]);
+  return !!(r.rows[0] && r.rows[0].payload && r.rows[0].payload.finalizedAt);
+}
+
+// Everything the tab needs for one year in a single round trip.
+app.get('/api/team/bonus', requireTeam, async (req, res) => {
+  try {
+    const year = bonusYearParam(req.query.year) || currentQuarterLA().year;
+    const emps = await pool.query(
+      `SELECT id, name, role, to_char(hire_date, 'YYYY-MM-DD') AS hire_date,
+              target_amount, spot_bonus_paid, active
+         FROM bonus_employees
+        ORDER BY name ASC`
+    );
+    const sc = await pool.query(
+      `SELECT employee_id, payload FROM bonus_scores WHERE year = $1`, [year]
+    );
+    const cfg = await pool.query(`SELECT payload FROM bonus_config WHERE year = $1`, [year]);
+    const scores = {};
+    for (const row of sc.rows) scores[row.employee_id] = row.payload;
+    res.json({
+      year,
+      employees: emps.rows.map(e => ({
+        ...e,
+        target_amount: e.target_amount == null ? null : Number(e.target_amount),
+        spot_bonus_paid: Number(e.spot_bonus_paid || 0),
+      })),
+      scores,
+      config: cfg.rows[0] ? cfg.rows[0].payload : null,
+    });
+  } catch (err) {
+    console.error('[bonus get] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Upsert one employee. Omit id to create.
+app.put('/api/team/bonus/employee', requireTeam, express.json(), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const name = String(b.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'name is required' });
+    if (b.hire_date && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.hire_date))) {
+      return res.status(400).json({ error: 'hire_date must be YYYY-MM-DD' });
+    }
+    const num = (v) => (v == null || v === '' ? null : Number(v));
+    const target = num(b.target_amount);
+    const spot = num(b.spot_bonus_paid) || 0;
+    if (target != null && (!Number.isFinite(target) || target < 0)) {
+      return res.status(400).json({ error: 'target_amount must be a positive number' });
+    }
+    if (!Number.isFinite(spot) || spot < 0) {
+      return res.status(400).json({ error: 'spot_bonus_paid must be a positive number' });
+    }
+    const vals = [name, b.role || null, b.hire_date || null, target, spot, b.active !== false];
+    const r = b.id
+      ? await pool.query(
+          `UPDATE bonus_employees
+              SET name = $1, role = $2, hire_date = $3, target_amount = $4,
+                  spot_bonus_paid = $5, active = $6, updated_at = NOW()
+            WHERE id = $7
+        RETURNING id, name, role, to_char(hire_date, 'YYYY-MM-DD') AS hire_date,
+                  target_amount, spot_bonus_paid, active`,
+          [...vals, Number(b.id)]
+        )
+      : await pool.query(
+          `INSERT INTO bonus_employees (name, role, hire_date, target_amount, spot_bonus_paid, active)
+           VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id, name, role, to_char(hire_date, 'YYYY-MM-DD') AS hire_date,
+                  target_amount, spot_bonus_paid, active`,
+          vals
+        );
+    if (!r.rows[0]) return res.status(404).json({ error: 'employee not found' });
+    const e = r.rows[0];
+    res.json({
+      ok: true,
+      employee: {
+        ...e,
+        target_amount: e.target_amount == null ? null : Number(e.target_amount),
+        spot_bonus_paid: Number(e.spot_bonus_paid || 0),
+      },
+    });
+  } catch (err) {
+    console.error('[bonus employee] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Removes the person and (via ON DELETE CASCADE) every year of their scores.
+app.delete('/api/team/bonus/employee/:id', requireTeam, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'valid id is required' });
+    await pool.query(`DELETE FROM bonus_employees WHERE id = $1`, [id]);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[bonus employee delete] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/team/bonus/score', requireTeam, express.json({ limit: '256kb' }), async (req, res) => {
+  try {
+    const year = bonusYearParam(req.body && req.body.year);
+    const employeeId = Number(req.body && req.body.employeeId);
+    const entry = req.body && req.body.entry;
+    if (year == null) return res.status(400).json({ error: 'valid year is required' });
+    if (!Number.isInteger(employeeId)) return res.status(400).json({ error: 'valid employeeId is required' });
+    if (!entry || typeof entry !== 'object') return res.status(400).json({ error: 'entry (object) is required' });
+    if (await bonusYearFinalized(year)) {
+      return res.status(409).json({ error: `${year} is finalized. Unlock the year before changing scores.` });
+    }
+    // Only accept 0/1/2/null per category — no free-form values reaching the math.
+    const scores = {};
+    for (const [k, v] of Object.entries(entry.scores || {})) {
+      if (v === null || v === 0 || v === 1 || v === 2) scores[k] = v;
+    }
+    const comments = {};
+    for (const [k, v] of Object.entries(entry.comments || {})) {
+      comments[k] = String(v || '').slice(0, 2000);
+    }
+    const clean = {
+      scores, comments,
+      note: String(entry.note || '').slice(0, 4000),
+      eligibilityOverride: entry.eligibilityOverride === true ? true
+        : entry.eligibilityOverride === false ? false : null,
+    };
+    await pool.query(
+      `INSERT INTO bonus_scores (year, employee_id, payload, updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (year, employee_id) DO UPDATE
+       SET payload = EXCLUDED.payload, updated_at = NOW()`,
+      [year, employeeId, clean]
+    );
+    res.json({ ok: true, entry: clean });
+  } catch (err) {
+    console.error('[bonus score] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/team/bonus/config', requireTeam, express.json({ limit: '256kb' }), async (req, res) => {
+  try {
+    const year = bonusYearParam(req.body && req.body.year);
+    const config = req.body && req.body.config;
+    if (year == null) return res.status(400).json({ error: 'valid year is required' });
+    if (!config || typeof config !== 'object') return res.status(400).json({ error: 'config (object) is required' });
+    // A finalized year accepts exactly one change: clearing finalizedAt.
+    if (await bonusYearFinalized(year) && config.finalizedAt) {
+      return res.status(409).json({ error: `${year} is finalized. Unlock the year before changing settings.` });
+    }
+    if (config.model !== 'pool' && config.model !== 'target') {
+      return res.status(400).json({ error: "model must be 'pool' or 'target'" });
+    }
+    if (!Array.isArray(config.tiers) || config.tiers.length === 0) {
+      return res.status(400).json({ error: 'at least one tenure tier is required' });
+    }
+    await pool.query(
+      `INSERT INTO bonus_config (year, payload, updated_at)
+       VALUES ($1, $2, NOW())
+       ON CONFLICT (year) DO UPDATE
+       SET payload = EXCLUDED.payload, updated_at = NOW()`,
+      [year, config]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[bonus config] failed:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // Merit rate overrides: GET returns all of them (client indexes by
 // group/year/quarter); PUT sets one. Only 0.04 and 0.05 are accepted —

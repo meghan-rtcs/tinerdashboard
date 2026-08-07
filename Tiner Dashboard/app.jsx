@@ -280,7 +280,7 @@ function App() {
 
       {tab === 'team' ? (
         <main className="main">
-          <TeamPerformance/>
+          <TeamSection/>
         </main>
       ) : (
       <main className="main">
