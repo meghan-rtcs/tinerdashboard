@@ -25,7 +25,8 @@ async function sendEmail(to, subject, body) {
   const raw = [
     `From: ${from}`,
     `To: ${to}`,
-    `Subject: ${subject}`,
+    // RFC 2047-encode non-ASCII subjects so they render correctly everywhere
+    `Subject: ${/^[\x20-\x7e]*$/.test(subject) ? subject : '=?UTF-8?B?' + Buffer.from(subject, 'utf8').toString('base64') + '?='}`,
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset="UTF-8"',
     '',

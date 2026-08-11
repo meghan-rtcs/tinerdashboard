@@ -551,7 +551,7 @@ app.post('/api/forgot-password', express.json(), async (req, res) => {
       );
       await sendEmail(
         user.email,
-        'Tiner Operations Dashboard — reset your password',
+        'Reset your Tiner Operations Dashboard password',
         `Someone requested a password reset for ${user.email} on the Tiner Operations Dashboard.\r\n\r\n` +
         `Set a new password here (link expires in 30 minutes, works once):\r\n\r\n    ${origin}/reset?token=${token}\r\n\r\n` +
         `If this wasn't you, you can ignore this email — your password is unchanged.`
