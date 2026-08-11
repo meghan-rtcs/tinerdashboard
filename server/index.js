@@ -417,16 +417,21 @@ async function ensureUsersTable() {
   // Both original users are admins (owner decision 2026-08-11); fix up any
   // row created before that decision. Passwords are never touched here.
   await pool.query(`UPDATE dashboard_users SET role = 'admin' WHERE email = 'holly@tiner.com' AND role <> 'admin'`);
-  // Seed initial users with the legacy shared dashboard password. Never
-  // overwrites an existing row, so later password changes stick.
-  if (DASHBOARD_PASSWORD) {
-    for (const u of SEED_USERS) {
-      await pool.query(
-        `INSERT INTO dashboard_users (email, password_hash, role) VALUES ($1, $2, $3)
-         ON CONFLICT (email) DO NOTHING`,
-        [u.email, hashPassword(DASHBOARD_PASSWORD), u.role]
-      );
-    }
+  // Seed missing users. Never overwrites an existing row, so password
+  // changes always stick. DASHBOARD_PASSWORD applies ONLY to the view-only
+  // info@ account (owner decision 2026-08-11); admins are seeded with a
+  // random unguessable placeholder and set their own password via the
+  // "Forgot password" email link.
+  for (const u of SEED_USERS) {
+    const seedPw = u.email === 'info@tiner.com'
+      ? DASHBOARD_PASSWORD
+      : crypto.randomBytes(32).toString('hex');
+    if (!seedPw) continue;  // info@ is skipped if DASHBOARD_PASSWORD is unset
+    await pool.query(
+      `INSERT INTO dashboard_users (email, password_hash, role) VALUES ($1, $2, $3)
+       ON CONFLICT (email) DO NOTHING`,
+      [u.email, hashPassword(seedPw), u.role]
+    );
   }
 }
 
