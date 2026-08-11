@@ -711,6 +711,23 @@ function TeamGate({ onUnlock }) {
   const [pw, setPw] = useStateT('');
   const [err, setErr] = useStateT(null);
   const [busy, setBusy] = useStateT(false);
+  const [forgotMsg, setForgotMsg] = useStateT(null);
+  const forgot = async (e) => {
+    e.preventDefault();
+    setForgotMsg('Sending…');
+    try {
+      const res = await fetch('/api/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ scope: 'team' }),
+      });
+      const body = await res.json().catch(() => ({}));
+      setForgotMsg(res.ok ? `Password emailed to ${body.sentTo || 'your inbox'}.` : (body.error || 'Could not send the email.'));
+    } catch {
+      setForgotMsg('Could not send the email.');
+    }
+  };
   const submit = async (e) => {
     e.preventDefault();
     if (!pw || busy) return;
@@ -755,6 +772,10 @@ function TeamGate({ onUnlock }) {
         <button type="submit" disabled={busy} className="toolbar-btn primary" style={{ width: '100%', marginTop: 14, justifyContent: 'center', padding: '10px 12px' }}>
           {busy ? 'Checking…' : 'Unlock'}
         </button>
+        <div style={{ marginTop: 14, textAlign: 'center' }}>
+          <a href="#" onClick={forgot} style={{ fontSize: 13, color: 'var(--tiner-red, #9c1d22)', textDecoration: 'none' }}>Forgot password?</a>
+          {forgotMsg && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>{forgotMsg}</div>}
+        </div>
       </form>
     </div>
   );

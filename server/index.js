@@ -407,6 +407,66 @@ setInterval(() => {
   }
 }, 10 * 60 * 1000).unref();
 
+// ── Forgot password: emails the password to the owner's own Gmail inbox ──
+// The Gmail connection can only send to itself (see server/mailer.js), so
+// this cannot be abused to exfiltrate the password to a stranger — but it is
+// still rate-limited hard: one email per scope per 5 minutes, globally.
+const { sendSelfEmail } = require('./mailer');
+const FORGOT_COOLDOWN_MS = 5 * 60 * 1000;
+
+// Cooldown is enforced in Postgres (atomic conditional upsert) so it survives
+// restarts and holds across multiple server instances.
+async function ensureForgotTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS forgot_password_sends (
+      scope   TEXT PRIMARY KEY,
+      sent_at TIMESTAMPTZ NOT NULL
+    )`);
+}
+// Atomically claims the cooldown slot for a scope. Returns true if claimed.
+async function claimForgotSlot(scope) {
+  const { rowCount } = await pool.query(`
+    INSERT INTO forgot_password_sends (scope, sent_at) VALUES ($1, now())
+    ON CONFLICT (scope) DO UPDATE SET sent_at = now()
+    WHERE forgot_password_sends.sent_at < now() - ($2 || ' milliseconds')::interval
+  `, [scope, FORGOT_COOLDOWN_MS]);
+  return rowCount > 0;
+}
+async function releaseForgotSlot(scope) {
+  await pool.query('DELETE FROM forgot_password_sends WHERE scope = $1', [scope]).catch(() => {});
+}
+
+app.post('/api/forgot-password', express.json(), async (req, res) => {
+  const scope = req.body && req.body.scope === 'team' ? 'team' : 'dashboard';
+  const password = scope === 'team' ? (process.env.TEAM_PERFORMANCE_PASSWORD || '') : DASHBOARD_PASSWORD;
+  if (!password) return res.status(503).json({ error: 'That password is not configured.' });
+  try {
+    if (!(await claimForgotSlot(scope))) {
+      return res.status(429).json({ error: 'An email was just sent. Try again in a few minutes.' });
+    }
+  } catch (err) {
+    console.error('[auth] forgot-password rate-limit check failed:', err.message || err);
+    return res.status(503).json({ error: 'Please try again later.' });
+  }
+  try {
+    const label = scope === 'team' ? 'Team Performance' : 'Operations Dashboard';
+    const addr = await sendSelfEmail(
+      `Tiner ${label} — password reminder`,
+      `Someone clicked "Forgot password?" on the Tiner ${label} sign-in.\r\n\r\n` +
+      `The ${label} password is:\r\n\r\n    ${password}\r\n\r\n` +
+      `If this wasn't you, no action is needed — this reminder is only ever sent to this inbox.`
+    );
+    console.log(`[auth] forgot-password email (${scope}) sent`);
+    // Mask the address so the login page doesn't reveal the full inbox.
+    const masked = addr.replace(/^(..)[^@]*(@.*)$/, '$1•••$2');
+    res.json({ ok: true, sentTo: masked });
+  } catch (err) {
+    await releaseForgotSlot(scope);  // don't burn the cooldown on failure
+    console.error('[auth] forgot-password email failed:', err.message || err);
+    res.status(502).json({ error: 'Could not send the email. Please try again later.' });
+  }
+});
+
 function loginPage(error) {
   return `<!doctype html>
 <html lang="en"><head>
@@ -446,7 +506,23 @@ function loginPage(error) {
     <label for="password">Password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" autofocus required/>
     <button type="submit">Sign in</button>
+    <div style="margin-top:14px;text-align:center">
+      <a href="#" id="forgot" style="font-size:13px;color:var(--maroon);text-decoration:none">Forgot password?</a>
+      <div id="forgot-msg" style="font-size:12px;color:var(--muted);margin-top:6px"></div>
+    </div>
   </form>
+  <script>
+    document.getElementById('forgot').addEventListener('click', async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('forgot-msg');
+      msg.textContent = 'Sending…';
+      try {
+        const r = await fetch('/api/forgot-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope: 'dashboard' }) });
+        const b = await r.json().catch(() => ({}));
+        msg.textContent = r.ok ? ('Password emailed to ' + (b.sentTo || 'your inbox') + '.') : (b.error || 'Could not send the email.');
+      } catch { msg.textContent = 'Could not send the email.'; }
+    });
+  </script>
 </body></html>`;
 }
 
@@ -1131,6 +1207,7 @@ cron.schedule('30 2 * * *', () => {
 }, { timezone: 'America/Los_Angeles' });
 
 ensureTeamPerfTable().catch(err => console.error('[team] table init failed:', err));
+ensureForgotTable().catch(err => console.error('[auth] forgot table init failed:', err));
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Tiner Dashboard server listening on http://0.0.0.0:${PORT}`);
