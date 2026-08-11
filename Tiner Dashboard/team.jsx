@@ -707,41 +707,57 @@ function useTeamData(unlocked) {
 
 /* ── UI pieces ───────────────────────────────────────────────────────── */
 
-// Access is per-user now: any signed-in dashboard user may open this tab, so
-// the gate just exchanges the session for a short-lived team token.
+// The Team Performance tab has its own shared password (separate from
+// dashboard sign-in); a correct password yields a short-lived team token.
 function TeamGate({ onUnlock }) {
+  const [pw, setPw] = useStateT('');
   const [err, setErr] = useStateT(null);
-  useEffectT(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch('/api/team/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({}),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body.error || 'Could not unlock Team Performance.');
-        sessionStorage.setItem(TEAM_CFG.tokenKey, body.token);
-        if (!cancelled) onUnlock();
-      } catch (e2) {
-        if (!cancelled) setErr(e2.message);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
+  const [busy, setBusy] = useStateT(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true); setErr(null);
+    try {
+      const res = await fetch('/api/team/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ password: pw }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || 'Incorrect password.');
+      sessionStorage.setItem(TEAM_CFG.tokenKey, body.token);
+      onUnlock();
+    } catch (e2) {
+      setErr(e2.message);
+      setBusy(false);
+    }
+  };
   return (
     <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 60 }}>
-      <div style={{
+      <form onSubmit={submit} style={{
         background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14,
         padding: '32px 30px', width: '100%', maxWidth: 380, boxShadow: '0 10px 40px rgba(0,0,0,.05)', textAlign: 'center',
       }}>
         <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>Team Performance</div>
-        <div style={{ color: err ? 'var(--bad, #9c1d22)' : 'var(--text-muted)', fontSize: 13 }}>
-          {err || 'Unlocking…'}
+        <div style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 16 }}>
+          Enter the Team Performance password to continue.
         </div>
-      </div>
+        <input
+          type="password" value={pw} onChange={(e) => setPw(e.target.value)}
+          placeholder="Password" autoFocus
+          style={{
+            width: '100%', boxSizing: 'border-box', padding: '10px 12px', fontSize: 14,
+            border: '1px solid var(--border)', borderRadius: 8, marginBottom: 12,
+          }}
+        />
+        {err && <div style={{ color: 'var(--bad, #9c1d22)', fontSize: 13, marginBottom: 12 }}>{err}</div>}
+        <button type="submit" disabled={busy || !pw} style={{
+          width: '100%', padding: '10px 12px', fontSize: 14, fontWeight: 600,
+          background: 'var(--maroon, #7a1f2b)', color: '#fff', border: 'none', borderRadius: 8,
+          cursor: busy ? 'default' : 'pointer', opacity: busy || !pw ? 0.7 : 1,
+        }}>{busy ? 'Checking…' : 'Unlock'}</button>
+      </form>
     </div>
   );
 }

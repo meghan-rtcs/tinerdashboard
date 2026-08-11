@@ -9,9 +9,13 @@ sess_version), not the old shared password.
 - DASHBOARD_PASSWORD secret is now ONLY used to seed the two initial users
   (meghan@realtimeconsultingservices.com = admin, holly@tiner.com = client);
   seeding never overwrites existing rows.
-- TEAM_PERFORMANCE_PASSWORD is retired: any signed-in user exchanges their
-  session for a team token at /api/team/login. Both users may view the tab
-  (owner-confirmed 2026-08-11).
+- Team Performance keeps its OWN shared password (owner requirement,
+  2026-08-11): stored scrypt-hashed in app_settings (team_password_hash +
+  team_password_ver), seeded once from TEAM_PERFORMANCE_PASSWORD, changeable
+  from /account. Team tokens embed user email + team version — bound to the
+  user and revoked when the team password changes. Team password must differ
+  from dashboard passwords, enforced on BOTH sides (team change and dashboard
+  change/reset). Team login shares the per-IP brute-force throttle.
 - Session cookies embed `exp|email|sess_version`; sess_version is checked in
   the DB on every request and bumped on any password change/reset, revoking
   all outstanding sessions. Never make session validation purely stateless.

@@ -426,6 +426,55 @@ async function ensureUsersTable() {
   }
 }
 
+// ── Team Performance password (shared, DB-backed, changeable in-app) ──────
+// Separate from the per-user dashboard passwords. Seeded once from the
+// TEAM_PERFORMANCE_PASSWORD secret; after that the DB value is authoritative.
+async function ensureSettingsTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key        TEXT PRIMARY KEY,
+      value      TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+  const seed = process.env.TEAM_PERFORMANCE_PASSWORD || '';
+  if (seed) {
+    await pool.query(
+      `INSERT INTO app_settings (key, value) VALUES ('team_password_hash', $1)
+       ON CONFLICT (key) DO NOTHING`,
+      [hashPassword(seed)]
+    );
+  }
+  await pool.query(
+    `INSERT INTO app_settings (key, value) VALUES ('team_password_ver', '1')
+     ON CONFLICT (key) DO NOTHING`
+  );
+}
+
+// Returns { hash, ver }. ver is bumped on every team-password change so all
+// outstanding team tokens (which embed it) are revoked at once.
+async function getTeamAuth() {
+  const { rows } = await pool.query(
+    `SELECT key, value FROM app_settings WHERE key IN ('team_password_hash', 'team_password_ver')`
+  );
+  const map = Object.fromEntries(rows.map(r => [r.key, r.value]));
+  return {
+    hash: map.team_password_hash || null,
+    ver: parseInt(map.team_password_ver || '1', 10) || 1,
+  };
+}
+
+async function setTeamPassword(password) {
+  await pool.query(
+    `INSERT INTO app_settings (key, value) VALUES ('team_password_hash', $1)
+     ON CONFLICT (key) DO UPDATE SET value = $1, updated_at = now()`,
+    [hashPassword(password)]
+  );
+  await pool.query(
+    `UPDATE app_settings SET value = (value::int + 1)::text, updated_at = now()
+     WHERE key = 'team_password_ver'`
+  );
+}
+
 async function getUser(email) {
   const norm = String(email || '').trim().toLowerCase();
   if (!norm) return null;
@@ -596,6 +645,10 @@ app.post('/api/reset-password', express.urlencoded({ extended: false }), async (
   if (password.length < 8) return res.status(400).type('html').send(resetPage(token, 'Password must be at least 8 characters.'));
   if (password !== confirm) return res.status(400).type('html').send(resetPage(token, 'Passwords do not match.'));
   try {
+    const team = await getTeamAuth();
+    if (team.hash && verifyPassword(password, team.hash)) {
+      return res.status(400).type('html').send(resetPage(token, 'Your sign-in password must be different from the Team Performance password.'));
+    }
     // Atomically consume the token: only one UPDATE can win.
     const { rows } = await pool.query(
       `UPDATE password_resets SET used_at = now()
@@ -769,6 +822,10 @@ app.post('/api/change-password', express.json(), async (req, res) => {
     if (!user || !verifyPassword(current, user.password_hash)) {
       return res.status(401).json({ error: 'Current password is incorrect.' });
     }
+    const team = await getTeamAuth();
+    if (team.hash && verifyPassword(next, team.hash)) {
+      return res.status(400).json({ error: 'Your sign-in password must be different from the Team Performance password.' });
+    }
     const newVer = await setUserPassword(user.email, next);
     // All other sessions are now revoked; rotate THIS one so the user stays in.
     setAuthCookie(res, makeSessionToken(user.email, newVer), Math.floor(SESSION_TTL_MS / 1000));
@@ -796,10 +853,42 @@ app.get('/account', (req, res) => {
       <input id="confirm" type="password" autocomplete="new-password" minlength="8" required/>
       <button type="submit">Change password</button>
     </form>
+    <h1 style="margin-top:28px;font-size:17px">Team Performance password</h1>
+    <p class="hint">Shared password for the Team Performance tab. It must be different from dashboard sign-in passwords.</p>
+    <div id="tmsg"></div>
+    <form id="teamform">
+      <label for="tcurrent">Current Team Performance password</label>
+      <input id="tcurrent" type="password" autocomplete="off" required/>
+      <label for="tnext" style="margin-top:12px">New password (at least 8 characters)</label>
+      <input id="tnext" type="password" autocomplete="off" minlength="8" required/>
+      <label for="tconfirm" style="margin-top:12px">Confirm new password</label>
+      <input id="tconfirm" type="password" autocomplete="off" minlength="8" required/>
+      <button type="submit">Change Team Performance password</button>
+    </form>
     <div style="margin-top:14px;text-align:center">
       <a href="/" style="font-size:13px;color:var(--maroon);text-decoration:none">← Back to dashboard</a>
     </div>
   <script>
+    document.getElementById('teamform').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('tmsg');
+      const next = document.getElementById('tnext').value;
+      if (next !== document.getElementById('tconfirm').value) {
+        msg.innerHTML = '<div class="err">Passwords do not match.</div>'; return;
+      }
+      msg.textContent = '';
+      try {
+        const r = await fetch('/api/change-team-password', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current: document.getElementById('tcurrent').value, next }) });
+        const b = await r.json().catch(() => ({}));
+        if (r.ok) {
+          msg.innerHTML = '<div style="background:#eefaf0;color:#1e7a34;border:1px solid #bfe6c8;border-radius:8px;padding:9px 11px;font-size:13px;margin-bottom:16px">Team Performance password updated.</div>';
+          e.target.reset();
+        } else {
+          msg.innerHTML = '<div class="err">' + (b.error || 'Could not change the password.') + '</div>';
+        }
+      } catch { msg.innerHTML = '<div class="err">Could not change the password.</div>'; }
+    });
     document.getElementById('pwform').addEventListener('submit', async (e) => {
       e.preventDefault();
       const msg = document.getElementById('msg');
@@ -823,41 +912,109 @@ app.get('/account', (req, res) => {
   </script>`));
 });
 
-// ── Team Performance: token exchange + quarterly snapshots ────────────────
-// Any signed-in user may open the tab; /api/team/login (behind requireAuth)
-// exchanges the session for a short-lived signed token which the frontend
-// keeps in sessionStorage and sends on every /api/team request. The old
-// TEAM_PERFORMANCE_PASSWORD secret is no longer used.
+// ── Team Performance: separate shared password + quarterly snapshots ──────
+// The tab has its own password, stored (hashed) in app_settings and
+// changeable from /account. A successful login returns a short-lived signed
+// token which the frontend keeps in sessionStorage and sends on every
+// /api/team request. Requires a dashboard session too (routes sit behind
+// requireAuth).
 const TEAM_TTL_MS = 12 * 60 * 60 * 1000;  // browser-session-ish: 12h max
 
 function signTeam(payload) {
   return crypto.createHmac('sha256', SESSION_SECRET).update('team.' + payload).digest('hex');
 }
-function makeTeamToken() {
-  const exp = String(Date.now() + TEAM_TTL_MS);
-  return `${exp}.${signTeam(exp)}`;
+// Team token payload is `exp|email|teamVer` (email base64url'd). Binding the
+// user prevents replay by another account; the version check revokes every
+// outstanding token whenever the team password changes.
+function makeTeamToken(email, teamVer) {
+  const payload = `${Date.now() + TEAM_TTL_MS}|${Buffer.from(email).toString('base64url')}|${teamVer}`;
+  return `${payload}.${signTeam(payload)}`;
 }
+// Returns { email, ver } if signature/expiry are valid, else null.
 function verifyTeamToken(token) {
-  if (!token) return false;
+  if (!token) return null;
   const dot = token.lastIndexOf('.');
-  if (dot < 0) return false;
+  if (dot < 0) return null;
   const payload = token.slice(0, dot);
   const sig = token.slice(dot + 1);
   const expected = signTeam(payload);
-  if (sig.length !== expected.length) return false;
-  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
-  const exp = parseInt(payload, 10);
-  return Number.isFinite(exp) && exp > Date.now();
+  if (sig.length !== expected.length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  const [expStr, emailB64, verStr] = payload.split('|');
+  const exp = parseInt(expStr, 10);
+  const ver = parseInt(verStr, 10);
+  if (!Number.isFinite(exp) || exp <= Date.now() || !Number.isFinite(ver)) return null;
+  try {
+    const email = Buffer.from(emailB64 || '', 'base64url').toString('utf8');
+    return email ? { email, ver } : null;
+  } catch { return null; }
 }
 
-// Any signed-in user (this route sits behind requireAuth) may open the Team
-// Performance tab — per-user accounts replaced the separate team password.
-app.post('/api/team/login', express.json(), (req, res) => {
-  return res.json({ ok: true, token: makeTeamToken() });
+app.post('/api/team/login', express.json(), async (req, res) => {
+  const lockKey = `team:${req.ip || 'unknown'}`;
+  if (loginLockRemaining(lockKey) > 0) {
+    return res.status(429).json({ error: 'Too many attempts. Please wait a few minutes and try again.' });
+  }
+  try {
+    const team = await getTeamAuth();
+    if (!team.hash) return res.status(503).json({ error: 'Team Performance password is not configured.' });
+    if (!verifyPassword(String((req.body && req.body.password) || ''), team.hash)) {
+      recordLoginFail(lockKey);
+      console.warn(`[auth] failed team-password attempt by ${req.userEmail}`);
+      return res.status(401).json({ error: 'Incorrect password.' });
+    }
+    clearLoginFails(lockKey);
+    return res.json({ ok: true, token: makeTeamToken(req.userEmail, team.ver) });
+  } catch (err) {
+    console.error('[auth] team login failed:', err.message || err);
+    return res.status(503).json({ error: 'Please try again later.' });
+  }
 });
 
-function requireTeam(req, res, next) {
-  if (verifyTeamToken(req.get('X-Team-Token'))) return next();
+// Change the shared Team Performance password. Requires the current team
+// password, and the new one must differ from every dashboard sign-in
+// password so the two layers stay independent.
+app.post('/api/change-team-password', express.json(), async (req, res) => {
+  const current = String((req.body && req.body.current) || '');
+  const next = String((req.body && req.body.next) || '');
+  if (next.length < 8) return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+  const lockKey = `team:${req.ip || 'unknown'}`;
+  if (loginLockRemaining(lockKey) > 0) {
+    return res.status(429).json({ error: 'Too many attempts. Please wait a few minutes and try again.' });
+  }
+  try {
+    const { hash } = await getTeamAuth();
+    if (!hash || !verifyPassword(current, hash)) {
+      recordLoginFail(lockKey);
+      return res.status(401).json({ error: 'Current Team Performance password is incorrect.' });
+    }
+    clearLoginFails(lockKey);
+    const { rows } = await pool.query('SELECT password_hash FROM dashboard_users');
+    if (rows.some(r => verifyPassword(next, r.password_hash))) {
+      return res.status(400).json({ error: 'The Team Performance password must be different from dashboard sign-in passwords.' });
+    }
+    await setTeamPassword(next);
+    console.log(`[auth] team password changed by ${req.userEmail}`);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[auth] change-team-password failed:', err.message || err);
+    res.status(503).json({ error: 'Please try again later.' });
+  }
+});
+
+async function requireTeam(req, res, next) {
+  const tok = verifyTeamToken(req.get('X-Team-Token'));
+  // Token must belong to THIS signed-in user and match the current team
+  // password version (bumped on change → all old tokens die immediately).
+  if (tok && tok.email === req.userEmail) {
+    try {
+      const team = await getTeamAuth();
+      if (tok.ver === team.ver) return next();
+    } catch (err) {
+      console.error('[auth] team check failed:', err.message || err);
+      return res.status(503).json({ error: 'Please try again later.' });
+    }
+  }
   return res.status(401).json({ error: 'Team authorization required.' });
 }
 
@@ -1446,6 +1603,7 @@ cron.schedule('30 2 * * *', () => {
 ensureTeamPerfTable().catch(err => console.error('[team] table init failed:', err));
 ensureForgotTable().catch(err => console.error('[auth] forgot table init failed:', err));
 ensureUsersTable().catch(err => console.error('[auth] users table init failed:', err));
+ensureSettingsTable().catch(err => console.error('[auth] settings table init failed:', err));
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Tiner Dashboard server listening on http://0.0.0.0:${PORT}`);
