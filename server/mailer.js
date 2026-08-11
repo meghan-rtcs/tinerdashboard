@@ -1,7 +1,6 @@
-// Gmail mailer via the Replit Gmail connection. Sends only to the connected
-// account's OWN address (fetched from the Gmail profile) — never to
-// user-supplied recipients — so the "forgot password" email can only ever
-// land in the owner's inbox.
+// Gmail mailer via the Replit Gmail connection. Sends FROM the connected
+// account. Recipients are restricted to known dashboard users by the callers
+// (never raw user input), so emails can only go to registered accounts.
 const { ReplitConnectors } = require('@replit/connectors-sdk');
 
 function b64url(str) {
@@ -18,19 +17,14 @@ async function gmailFetch(path, opts) {
   return res.json();
 }
 
-// Returns the email address of the connected Gmail account.
-async function ownEmailAddress() {
+// Sends a plain-text email from the connected account.
+async function sendEmail(to, subject, body) {
   const profile = await gmailFetch('/gmail/v1/users/me/profile');
-  if (!profile.emailAddress) throw new Error('Gmail profile has no email address');
-  return profile.emailAddress;
-}
-
-// Sends a plain-text email from the connected account to itself.
-async function sendSelfEmail(subject, body) {
-  const addr = await ownEmailAddress();
+  const from = profile.emailAddress;
+  if (!from) throw new Error('Gmail profile has no email address');
   const raw = [
-    `From: ${addr}`,
-    `To: ${addr}`,
+    `From: ${from}`,
+    `To: ${to}`,
     `Subject: ${subject}`,
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset="UTF-8"',
@@ -42,7 +36,7 @@ async function sendSelfEmail(subject, body) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ raw: b64url(raw) }),
   });
-  return addr;
+  return from;
 }
 
-module.exports = { sendSelfEmail };
+module.exports = { sendEmail };

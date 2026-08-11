@@ -245,6 +245,13 @@ function App() {
           </div>
           <button
             className="logout-pill"
+            title="Change your password"
+            onClick={() => { window.location.href = '/account'; }}
+          >
+            Account
+          </button>
+          <button
+            className="logout-pill"
             title="Sign out"
             onClick={async () => {
               try { await fetch('/api/logout', { method: 'POST' }); } catch (e) {}

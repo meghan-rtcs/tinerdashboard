@@ -22,10 +22,11 @@ if (!APPFOLIO_CLIENT_ID || !APPFOLIO_CLIENT_SECRET || !APPFOLIO_SUBDOMAIN) {
 
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 
-// ── Dashboard password gate ──────────────────────────────────────────────
-// The whole dashboard (static files + API) sits behind a single shared
-// password. Auth is a signed, expiring HttpOnly cookie. Secrets:
-//   DASHBOARD_PASSWORD — the login password
+// ── Dashboard auth ────────────────────────────────────────────────────────
+// Per-user accounts (dashboard_users table) with email + scrypt-hashed
+// password. Auth is a signed, expiring HttpOnly cookie carrying the email.
+//   DASHBOARD_PASSWORD — legacy shared password, used only to SEED the two
+//                        initial users' passwords (they change them in-app)
 //   SESSION_SECRET     — random key used to sign the session cookie
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 const SESSION_SECRET = process.env.SESSION_SECRET || '';
@@ -339,30 +340,107 @@ function signSession(payload) {
   return crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
 }
 
-function makeSessionToken() {
-  const exp = String(Date.now() + SESSION_TTL_MS);
-  return `${exp}.${signSession(exp)}`;
+// Session token payload is `exp|email|version` (email base64url'd). The
+// version is checked against dashboard_users.sess_version on every request,
+// so bumping that column revokes ALL of a user's outstanding sessions
+// (done automatically on password change/reset).
+function makeSessionToken(email, sessVersion) {
+  const payload = `${Date.now() + SESSION_TTL_MS}|${Buffer.from(email).toString('base64url')}|${sessVersion}`;
+  return `${payload}.${signSession(payload)}`;
 }
 
+// Returns { email, ver } if the signature/expiry are valid, else null.
+// (Callers that need revocation safety must also check ver against the DB.)
 function verifySessionToken(token) {
-  if (!token) return false;
+  if (!token) return null;
   const dot = token.lastIndexOf('.');
-  if (dot < 0) return false;
+  if (dot < 0) return null;
   const payload = token.slice(0, dot);
   const sig = token.slice(dot + 1);
   const expected = signSession(payload);
-  if (sig.length !== expected.length) return false;
-  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
-  const exp = parseInt(payload, 10);
-  return Number.isFinite(exp) && exp > Date.now();
+  if (sig.length !== expected.length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  const [expStr, emailB64, verStr] = payload.split('|');
+  if (!expStr || !emailB64 || !verStr) return null;
+  const exp = parseInt(expStr, 10);
+  if (!Number.isFinite(exp) || exp <= Date.now()) return null;
+  const ver = parseInt(verStr, 10);
+  if (!Number.isFinite(ver)) return null;
+  try {
+    const email = Buffer.from(emailB64, 'base64url').toString('utf8');
+    return email ? { email, ver } : null;
+  } catch { return null; }
 }
 
-function passwordMatches(provided) {
-  if (!DASHBOARD_PASSWORD) return false;
-  const a = Buffer.from(String(provided || ''));
-  const b = Buffer.from(DASHBOARD_PASSWORD);
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+// ── User accounts ─────────────────────────────────────────────────────────
+const SCRYPT_OPTS = { N: 16384, r: 8, p: 1 };
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(String(password), salt, 64, SCRYPT_OPTS);
+  return `scrypt:${salt.toString('hex')}:${hash.toString('hex')}`;
+}
+
+function verifyPassword(password, stored) {
+  try {
+    const [scheme, saltHex, hashHex] = String(stored || '').split(':');
+    if (scheme !== 'scrypt') return false;
+    const expected = Buffer.from(hashHex, 'hex');
+    const actual = crypto.scryptSync(String(password || ''), Buffer.from(saltHex, 'hex'), expected.length, SCRYPT_OPTS);
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  } catch { return false; }
+}
+
+const SEED_USERS = [
+  { email: 'meghan@realtimeconsultingservices.com', role: 'admin' },
+  { email: 'holly@tiner.com', role: 'client' },
+];
+
+async function ensureUsersTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS dashboard_users (
+      email         TEXT PRIMARY KEY,
+      password_hash TEXT NOT NULL,
+      role          TEXT NOT NULL DEFAULT 'client',
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+  await pool.query(`ALTER TABLE dashboard_users ADD COLUMN IF NOT EXISTS sess_version INTEGER NOT NULL DEFAULT 1`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS password_resets (
+      token_hash TEXT PRIMARY KEY,
+      email      TEXT NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
+      used_at    TIMESTAMPTZ
+    )`);
+  // Seed initial users with the legacy shared dashboard password. Never
+  // overwrites an existing row, so later password changes stick.
+  if (DASHBOARD_PASSWORD) {
+    for (const u of SEED_USERS) {
+      await pool.query(
+        `INSERT INTO dashboard_users (email, password_hash, role) VALUES ($1, $2, $3)
+         ON CONFLICT (email) DO NOTHING`,
+        [u.email, hashPassword(DASHBOARD_PASSWORD), u.role]
+      );
+    }
+  }
+}
+
+async function getUser(email) {
+  const norm = String(email || '').trim().toLowerCase();
+  if (!norm) return null;
+  const { rows } = await pool.query('SELECT email, password_hash, role, sess_version FROM dashboard_users WHERE email = $1', [norm]);
+  return rows[0] || null;
+}
+
+// Updates the password AND bumps sess_version, revoking every outstanding
+// session for that user. Returns the new version.
+async function setUserPassword(email, password) {
+  const { rows } = await pool.query(
+    'UPDATE dashboard_users SET password_hash = $2, updated_at = now(), sess_version = sess_version + 1 WHERE email = $1 RETURNING sess_version',
+    [email, hashPassword(password)]
+  );
+  return rows.length ? rows[0].sess_version : null;
 }
 
 function setAuthCookie(res, value, maxAgeSec) {
@@ -411,8 +489,9 @@ setInterval(() => {
 // The Gmail connection can only send to itself (see server/mailer.js), so
 // this cannot be abused to exfiltrate the password to a stranger — but it is
 // still rate-limited hard: one email per scope per 5 minutes, globally.
-const { sendSelfEmail } = require('./mailer');
+const { sendEmail } = require('./mailer');
 const FORGOT_COOLDOWN_MS = 5 * 60 * 1000;
+const RESET_TTL_MS = 30 * 60 * 1000;  // reset links live 30 minutes, single use
 
 // Cooldown is enforced in Postgres (atomic conditional upsert) so it survives
 // restarts and holds across multiple server instances.
@@ -436,43 +515,113 @@ async function releaseForgotSlot(scope) {
   await pool.query('DELETE FROM forgot_password_sends WHERE scope = $1', [scope]).catch(() => {});
 }
 
+// Canonical app origin for links in emails. NEVER derived from request
+// headers (Host / X-Forwarded-Host are attacker-controlled and would let a
+// forged forgot-password request route a victim's reset token to an
+// attacker's domain). REPLIT_DOMAINS holds the dev domain in the workspace
+// and the published domain in deployments; APP_BASE_URL overrides if set.
+function appOrigin() {
+  if (process.env.APP_BASE_URL) return process.env.APP_BASE_URL.replace(/\/$/, '');
+  const domain = String(process.env.REPLIT_DOMAINS || '').split(',')[0].trim();
+  return domain ? `https://${domain}` : null;
+}
+
+const sha256hex = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+// POST /api/forgot-password { email } — emails a single-use reset link to
+// that user's own address. The externally visible response is IDENTICAL for
+// every account state (exists, unknown, cooldown, delivery failure) so the
+// endpoint cannot be used to probe for valid emails; failures are only logged.
 app.post('/api/forgot-password', express.json(), async (req, res) => {
-  const scope = req.body && req.body.scope === 'team' ? 'team' : 'dashboard';
-  const password = scope === 'team' ? (process.env.TEAM_PERFORMANCE_PASSWORD || '') : DASHBOARD_PASSWORD;
-  if (!password) return res.status(503).json({ error: 'That password is not configured.' });
+  const email = String((req.body && req.body.email) || '').trim().toLowerCase();
+  if (!email) return res.status(400).json({ error: 'Enter your email address first.' });
+  const generic = { ok: true, message: 'If that email has an account, a reset link is on its way.' };
   try {
-    if (!(await claimForgotSlot(scope))) {
-      return res.status(429).json({ error: 'An email was just sent. Try again in a few minutes.' });
+    // Claim the cooldown slot for ANY submitted address (known or not) so
+    // timing/response differences don't leak whether the account exists.
+    const claimed = await claimForgotSlot('user:' + email);
+    const user = claimed ? await getUser(email) : null;
+    if (user) {
+      const origin = appOrigin();
+      if (!origin) throw new Error('No canonical app origin configured (APP_BASE_URL / REPLIT_DOMAINS)');
+      const token = crypto.randomBytes(32).toString('base64url');
+      await pool.query(
+        `INSERT INTO password_resets (token_hash, email, expires_at) VALUES ($1, $2, now() + ($3 || ' milliseconds')::interval)`,
+        [sha256hex(token), user.email, RESET_TTL_MS]
+      );
+      await sendEmail(
+        user.email,
+        'Tiner Operations Dashboard — reset your password',
+        `Someone requested a password reset for ${user.email} on the Tiner Operations Dashboard.\r\n\r\n` +
+        `Set a new password here (link expires in 30 minutes, works once):\r\n\r\n    ${origin}/reset?token=${token}\r\n\r\n` +
+        `If this wasn't you, you can ignore this email — your password is unchanged.`
+      );
+      console.log(`[auth] password reset email sent for ${user.email}`);
     }
+    res.json(generic);
   } catch (err) {
-    console.error('[auth] forgot-password rate-limit check failed:', err.message || err);
-    return res.status(503).json({ error: 'Please try again later.' });
-  }
-  try {
-    const label = scope === 'team' ? 'Team Performance' : 'Operations Dashboard';
-    const addr = await sendSelfEmail(
-      `Tiner ${label} — password reminder`,
-      `Someone clicked "Forgot password?" on the Tiner ${label} sign-in.\r\n\r\n` +
-      `The ${label} password is:\r\n\r\n    ${password}\r\n\r\n` +
-      `If this wasn't you, no action is needed — this reminder is only ever sent to this inbox.`
-    );
-    console.log(`[auth] forgot-password email (${scope}) sent`);
-    // Mask the address so the login page doesn't reveal the full inbox.
-    const masked = addr.replace(/^(..)[^@]*(@.*)$/, '$1•••$2');
-    res.json({ ok: true, sentTo: masked });
-  } catch (err) {
-    await releaseForgotSlot(scope);  // don't burn the cooldown on failure
-    console.error('[auth] forgot-password email failed:', err.message || err);
-    res.status(502).json({ error: 'Could not send the email. Please try again later.' });
+    console.error('[auth] forgot-password failed:', err.message || err);
+    res.json(generic);  // same response — never reveal internal outcome
   }
 });
 
-function loginPage(error) {
+// Small server-rendered page for setting a new password from a reset link.
+function resetPage(token, error) {
+  return authShell('Set a new password', `
+    <h1>Set a new password</h1>
+    <p class="hint">Choose a new password for your account.</p>
+    ${error ? `<div class="err">${error}</div>` : ''}
+    <form method="POST" action="/api/reset-password">
+      <input type="hidden" name="token" value="${token.replace(/[^A-Za-z0-9_-]/g, '')}"/>
+      <label for="password">New password (at least 8 characters)</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" autofocus required/>
+      <label for="confirm" style="margin-top:12px">Confirm new password</label>
+      <input id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="8" required/>
+      <button type="submit">Save password</button>
+    </form>`);
+}
+
+app.get('/reset', (req, res) => {
+  const token = String(req.query.token || '');
+  res.set('Cache-Control', 'no-store');
+  if (!token) return res.status(400).type('html').send(authShell('Invalid link', '<h1>Invalid link</h1><p class="hint">This reset link is malformed. Request a new one from the sign-in page.</p>'));
+  res.type('html').send(resetPage(token, null));
+});
+
+app.post('/api/reset-password', express.urlencoded({ extended: false }), async (req, res) => {
+  const token = String((req.body && req.body.token) || '');
+  const password = String((req.body && req.body.password) || '');
+  const confirm = String((req.body && req.body.confirm) || '');
+  if (!token) return res.status(400).type('html').send(resetPage('', 'Missing reset token.'));
+  if (password.length < 8) return res.status(400).type('html').send(resetPage(token, 'Password must be at least 8 characters.'));
+  if (password !== confirm) return res.status(400).type('html').send(resetPage(token, 'Passwords do not match.'));
+  try {
+    // Atomically consume the token: only one UPDATE can win.
+    const { rows } = await pool.query(
+      `UPDATE password_resets SET used_at = now()
+       WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
+       RETURNING email`,
+      [sha256hex(token)]
+    );
+    if (!rows.length) {
+      return res.status(400).type('html').send(authShell('Link expired', '<h1>Link expired</h1><p class="hint">This reset link is invalid, expired, or already used. Request a new one from the sign-in page.</p><a href="/login" style="font-size:14px;color:var(--maroon)">Back to sign in</a>'));
+    }
+    await setUserPassword(rows[0].email, password);
+    console.log(`[auth] password reset completed for ${rows[0].email}`);
+    res.type('html').send(authShell('Password updated', '<h1>Password updated</h1><p class="hint">Your new password is saved. You can sign in now.</p><a href="/login" style="font-size:14px;color:var(--maroon)">Go to sign in</a>'));
+  } catch (err) {
+    console.error('[auth] reset-password failed:', err.message || err);
+    res.status(503).type('html').send(resetPage(token, 'Something went wrong. Please try again.'));
+  }
+});
+
+// Shared shell for the small server-rendered auth pages (sign-in, reset).
+function authShell(title, inner) {
   return `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Tiner Operations Dashboard — Sign in</title>
+<title>Tiner Operations Dashboard — ${title}</title>
 <style>
   :root { --maroon:#7a1f2b; --ink:#1d1d1f; --muted:#6b6b70; --line:#e5e3e0; --bg:#f5f4f2; }
   * { box-sizing:border-box; }
@@ -494,36 +643,46 @@ function loginPage(error) {
     padding:9px 11px; font-size:13px; margin-bottom:16px; }
 </style></head>
 <body>
-  <form class="card" method="POST" action="/api/login">
+  <div class="card">
     <div class="brand">TINER</div>
     <div class="sub">Real Estate Services</div>
+    ${inner}
+  </div>
+</body></html>`;
+}
+
+function loginPage(error) {
+  return authShell('Sign in', `
     <h1>Operations Dashboard</h1>
-    <p class="hint">Enter the password to continue.</p>
+    <p class="hint">Sign in with your email and password.</p>
     ${error === 'locked'
       ? '<div class="err">Too many attempts. Please wait a minute and try again.</div>'
-      : (error ? '<div class="err">Incorrect password. Please try again.</div>' : '')}
-    <input type="text" name="username" value="tiner" autocomplete="username" hidden readonly/>
-    <label for="password">Password</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" autofocus required/>
-    <button type="submit">Sign in</button>
+      : (error ? '<div class="err">Incorrect email or password. Please try again.</div>' : '')}
+    <form method="POST" action="/api/login">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="username" autofocus required/>
+      <label for="password" style="margin-top:12px">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required/>
+      <button type="submit">Sign in</button>
+    </form>
     <div style="margin-top:14px;text-align:center">
       <a href="#" id="forgot" style="font-size:13px;color:var(--maroon);text-decoration:none">Forgot password?</a>
       <div id="forgot-msg" style="font-size:12px;color:var(--muted);margin-top:6px"></div>
     </div>
-  </form>
   <script>
     document.getElementById('forgot').addEventListener('click', async (e) => {
       e.preventDefault();
       const msg = document.getElementById('forgot-msg');
+      const email = document.getElementById('email').value.trim();
+      if (!email) { msg.textContent = 'Enter your email above first.'; return; }
       msg.textContent = 'Sending…';
       try {
-        const r = await fetch('/api/forgot-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope: 'dashboard' }) });
+        const r = await fetch('/api/forgot-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
         const b = await r.json().catch(() => ({}));
-        msg.textContent = r.ok ? ('Password emailed to ' + (b.sentTo || 'your inbox') + '.') : (b.error || 'Could not send the email.');
+        msg.textContent = r.ok ? (b.message || 'Reset link sent — check your inbox.') : (b.error || 'Could not send the email.');
       } catch { msg.textContent = 'Could not send the email.'; }
     });
-  </script>
-</body></html>`;
+  </script>`);
 }
 
 app.get('/login', (req, res) => {
@@ -533,19 +692,25 @@ app.get('/login', (req, res) => {
   res.status(200).type('html').send(loginPage(code));
 });
 
-app.post('/api/login', express.urlencoded({ extended: false }), (req, res) => {
-  if (!DASHBOARD_PASSWORD || !SESSION_SECRET) {
-    return res.status(503).type('html').send('Login is not configured. Set DASHBOARD_PASSWORD and SESSION_SECRET.');
+app.post('/api/login', express.urlencoded({ extended: false }), async (req, res) => {
+  if (!SESSION_SECRET) {
+    return res.status(503).type('html').send('Login is not configured. Set SESSION_SECRET.');
   }
   const ip = req.ip || 'unknown';
   if (loginLockRemaining(ip) > 0) {
     console.warn(`[auth] login locked for ${ip}`);
     return res.redirect('/login?error=locked');
   }
-  if (passwordMatches(req.body && req.body.password)) {
-    clearLoginFails(ip);
-    setAuthCookie(res, makeSessionToken(), Math.floor(SESSION_TTL_MS / 1000));
-    return res.redirect('/');
+  try {
+    const user = await getUser(req.body && req.body.email);
+    if (user && verifyPassword(req.body && req.body.password, user.password_hash)) {
+      clearLoginFails(ip);
+      setAuthCookie(res, makeSessionToken(user.email, user.sess_version), Math.floor(SESSION_TTL_MS / 1000));
+      return res.redirect('/');
+    }
+  } catch (err) {
+    console.error('[auth] login failed:', err.message || err);
+    return res.status(503).type('html').send('Sign-in is temporarily unavailable. Please try again.');
   }
   recordLoginFail(ip);
   console.warn(`[auth] failed login from ${ip}`);
@@ -557,11 +722,26 @@ app.post('/api/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-function requireAuth(req, res, next) {
-  if (!DASHBOARD_PASSWORD || !SESSION_SECRET) {
-    return res.status(503).json({ error: 'Auth not configured: set DASHBOARD_PASSWORD and SESSION_SECRET.' });
+async function requireAuth(req, res, next) {
+  if (!SESSION_SECRET) {
+    return res.status(503).json({ error: 'Auth not configured: set SESSION_SECRET.' });
   }
-  if (verifySessionToken(getCookie(req, AUTH_COOKIE))) return next();
+  const sess = verifySessionToken(getCookie(req, AUTH_COOKIE));
+  if (sess) {
+    // Revocation check: the token's version must match the user's current
+    // sess_version (bumped on every password change/reset).
+    try {
+      const user = await getUser(sess.email);
+      if (user && user.sess_version === sess.ver) {
+        req.userEmail = user.email;
+        req.userRole = user.role;
+        return next();
+      }
+    } catch (err) {
+      console.error('[auth] session check failed:', err.message || err);
+      return res.status(503).json({ error: 'Please try again later.' });
+    }
+  }
   if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'Unauthorized' });
   return res.redirect('/login');
 }
@@ -569,11 +749,85 @@ function requireAuth(req, res, next) {
 // Everything registered below this line requires a valid session.
 app.use(requireAuth);
 
-// ── Team Performance: separate password gate + quarterly snapshots ────────
-// The tab has its own password (TEAM_PERFORMANCE_PASSWORD). Verification is
-// server-side: a successful login returns a short-lived signed token which
-// the frontend keeps in sessionStorage and sends on every /api/team request.
-const TEAM_PASSWORD = process.env.TEAM_PERFORMANCE_PASSWORD || '';
+// ── Account: who am I + change password ──────────────────────────────────
+app.get('/api/me', async (req, res) => {
+  try {
+    const user = await getUser(req.userEmail);
+    if (!user) return res.status(401).json({ error: 'Unauthorized' });
+    res.json({ email: user.email, role: user.role });
+  } catch (err) {
+    res.status(503).json({ error: 'Please try again later.' });
+  }
+});
+
+app.post('/api/change-password', express.json(), async (req, res) => {
+  const current = String((req.body && req.body.current) || '');
+  const next = String((req.body && req.body.next) || '');
+  if (next.length < 8) return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+  try {
+    const user = await getUser(req.userEmail);
+    if (!user || !verifyPassword(current, user.password_hash)) {
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+    const newVer = await setUserPassword(user.email, next);
+    // All other sessions are now revoked; rotate THIS one so the user stays in.
+    setAuthCookie(res, makeSessionToken(user.email, newVer), Math.floor(SESSION_TTL_MS / 1000));
+    console.log(`[auth] password changed for ${user.email}`);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[auth] change-password failed:', err.message || err);
+    res.status(503).json({ error: 'Please try again later.' });
+  }
+});
+
+// Simple server-rendered account page (linked from the dashboard header).
+app.get('/account', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.type('html').send(authShell('Account', `
+    <h1>Account</h1>
+    <p class="hint">Signed in as <strong>${req.userEmail}</strong></p>
+    <div id="msg"></div>
+    <form id="pwform">
+      <label for="current">Current password</label>
+      <input id="current" type="password" autocomplete="current-password" required/>
+      <label for="next" style="margin-top:12px">New password (at least 8 characters)</label>
+      <input id="next" type="password" autocomplete="new-password" minlength="8" required/>
+      <label for="confirm" style="margin-top:12px">Confirm new password</label>
+      <input id="confirm" type="password" autocomplete="new-password" minlength="8" required/>
+      <button type="submit">Change password</button>
+    </form>
+    <div style="margin-top:14px;text-align:center">
+      <a href="/" style="font-size:13px;color:var(--maroon);text-decoration:none">← Back to dashboard</a>
+    </div>
+  <script>
+    document.getElementById('pwform').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('msg');
+      const next = document.getElementById('next').value;
+      if (next !== document.getElementById('confirm').value) {
+        msg.innerHTML = '<div class="err">Passwords do not match.</div>'; return;
+      }
+      msg.textContent = '';
+      try {
+        const r = await fetch('/api/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current: document.getElementById('current').value, next }) });
+        const b = await r.json().catch(() => ({}));
+        if (r.ok) {
+          msg.innerHTML = '<div style="background:#eefaf0;color:#1e7a34;border:1px solid #bfe6c8;border-radius:8px;padding:9px 11px;font-size:13px;margin-bottom:16px">Password updated.</div>';
+          e.target.reset();
+        } else {
+          msg.innerHTML = '<div class="err">' + (b.error || 'Could not change the password.') + '</div>';
+        }
+      } catch { msg.innerHTML = '<div class="err">Could not change the password.</div>'; }
+    });
+  </script>`));
+});
+
+// ── Team Performance: token exchange + quarterly snapshots ────────────────
+// Any signed-in user may open the tab; /api/team/login (behind requireAuth)
+// exchanges the session for a short-lived signed token which the frontend
+// keeps in sessionStorage and sends on every /api/team request. The old
+// TEAM_PERFORMANCE_PASSWORD secret is no longer used.
 const TEAM_TTL_MS = 12 * 60 * 60 * 1000;  // browser-session-ish: 12h max
 
 function signTeam(payload) {
@@ -596,30 +850,13 @@ function verifyTeamToken(token) {
   return Number.isFinite(exp) && exp > Date.now();
 }
 
+// Any signed-in user (this route sits behind requireAuth) may open the Team
+// Performance tab — per-user accounts replaced the separate team password.
 app.post('/api/team/login', express.json(), (req, res) => {
-  if (!TEAM_PASSWORD) {
-    return res.status(503).json({ error: 'Team access is not configured. Set TEAM_PERFORMANCE_PASSWORD.' });
-  }
-  const ip = 'team:' + (req.ip || 'unknown');  // reuse the login throttle, separate bucket
-  if (loginLockRemaining(ip) > 0) {
-    return res.status(429).json({ error: 'Too many attempts. Please wait and try again.' });
-  }
-  const provided = Buffer.from(String((req.body && req.body.password) || ''));
-  const expected = Buffer.from(TEAM_PASSWORD);
-  const ok = provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
-  if (!ok) {
-    recordLoginFail(ip);
-    console.warn(`[team] failed team login from ${req.ip}`);
-    return res.status(401).json({ error: 'Incorrect password.' });
-  }
-  clearLoginFails(ip);
-  res.json({ ok: true, token: makeTeamToken() });
+  return res.json({ ok: true, token: makeTeamToken() });
 });
 
 function requireTeam(req, res, next) {
-  if (!TEAM_PASSWORD) {
-    return res.status(503).json({ error: 'Team access is not configured. Set TEAM_PERFORMANCE_PASSWORD.' });
-  }
   if (verifyTeamToken(req.get('X-Team-Token'))) return next();
   return res.status(401).json({ error: 'Team authorization required.' });
 }
@@ -1208,6 +1445,7 @@ cron.schedule('30 2 * * *', () => {
 
 ensureTeamPerfTable().catch(err => console.error('[team] table init failed:', err));
 ensureForgotTable().catch(err => console.error('[auth] forgot table init failed:', err));
+ensureUsersTable().catch(err => console.error('[auth] users table init failed:', err));
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Tiner Dashboard server listening on http://0.0.0.0:${PORT}`);

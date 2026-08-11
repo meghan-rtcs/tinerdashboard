@@ -707,76 +707,41 @@ function useTeamData(unlocked) {
 
 /* ── UI pieces ───────────────────────────────────────────────────────── */
 
+// Access is per-user now: any signed-in dashboard user may open this tab, so
+// the gate just exchanges the session for a short-lived team token.
 function TeamGate({ onUnlock }) {
-  const [pw, setPw] = useStateT('');
   const [err, setErr] = useStateT(null);
-  const [busy, setBusy] = useStateT(false);
-  const [forgotMsg, setForgotMsg] = useStateT(null);
-  const forgot = async (e) => {
-    e.preventDefault();
-    setForgotMsg('Sending…');
-    try {
-      const res = await fetch('/api/forgot-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ scope: 'team' }),
-      });
-      const body = await res.json().catch(() => ({}));
-      setForgotMsg(res.ok ? `Password emailed to ${body.sentTo || 'your inbox'}.` : (body.error || 'Could not send the email.'));
-    } catch {
-      setForgotMsg('Could not send the email.');
-    }
-  };
-  const submit = async (e) => {
-    e.preventDefault();
-    if (!pw || busy) return;
-    setBusy(true); setErr(null);
-    try {
-      const res = await fetch('/api/team/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ password: pw }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.error || 'Incorrect password.');
-      sessionStorage.setItem(TEAM_CFG.tokenKey, body.token);
-      onUnlock();
-    } catch (e2) {
-      setErr(e2.message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  useEffectT(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/team/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({}),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || 'Could not unlock Team Performance.');
+        sessionStorage.setItem(TEAM_CFG.tokenKey, body.token);
+        if (!cancelled) onUnlock();
+      } catch (e2) {
+        if (!cancelled) setErr(e2.message);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
   return (
     <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 60 }}>
-      <form onSubmit={submit} style={{
+      <div style={{
         background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14,
-        padding: '32px 30px', width: '100%', maxWidth: 380, boxShadow: '0 10px 40px rgba(0,0,0,.05)',
+        padding: '32px 30px', width: '100%', maxWidth: 380, boxShadow: '0 10px 40px rgba(0,0,0,.05)', textAlign: 'center',
       }}>
-        <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 4 }}>Team Performance</div>
-        <div style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 18 }}>
-          This area contains bonus scoring and is protected by its own password.
+        <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>Team Performance</div>
+        <div style={{ color: err ? 'var(--bad, #9c1d22)' : 'var(--text-muted)', fontSize: 13 }}>
+          {err || 'Unlocking…'}
         </div>
-        {err && (
-          <div style={{ background: 'rgba(156,29,34,0.06)', color: 'var(--bad, #9c1d22)', border: '1px solid rgba(156,29,34,0.25)', borderRadius: 8, padding: '8px 11px', fontSize: 13, marginBottom: 12 }}>
-            {err}
-          </div>
-        )}
-        <label style={{ display: 'block', fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>Team password</label>
-        <input
-          type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus
-          style={{ width: '100%', boxSizing: 'border-box', padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 9, fontSize: 15 }}
-        />
-        <button type="submit" disabled={busy} className="toolbar-btn primary" style={{ width: '100%', marginTop: 14, justifyContent: 'center', padding: '10px 12px' }}>
-          {busy ? 'Checking…' : 'Unlock'}
-        </button>
-        <div style={{ marginTop: 14, textAlign: 'center' }}>
-          <a href="#" onClick={forgot} style={{ fontSize: 13, color: 'var(--tiner-red, #9c1d22)', textDecoration: 'none' }}>Forgot password?</a>
-          {forgotMsg && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>{forgotMsg}</div>}
-        </div>
-      </form>
+      </div>
     </div>
   );
 }

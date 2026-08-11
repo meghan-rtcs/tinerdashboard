@@ -2,4 +2,5 @@
 - [EPM merit pay](epm-bonus-commission.md) — 4% of GL fee revenue (4120/4020/6300/6310/6090) earned regardless of KPIs; owner can award 5% per group/quarter; KPI scores are report card only.
 - [Delinquency month-end policy](delinquency-month-end-policy.md) — KPI averages paid-on-time % at month-ends from own daily_snapshots (≤7d tolerance); never fabricate missing months.
 - [Property count integrity](property-counts.md) — gained/lost never net to totals; hidden-property-id set is the single join guard — non-rev (unit_directory rentable=No) unions into it, shown on audit card.
+- [Per-user auth model](user-auth-model.md) — dashboard_users table replaced shared passwords; team password retired; sessions revocable via sess_version; reset links never use Host headers.
 - [AppFolio API quirks](appfolio-api-quirks.md) — params silently ignored, control-test them; proxy must whitelist params + caches by param hash; retro quarters only honestly rebuild turns + renewals.
