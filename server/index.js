@@ -393,7 +393,7 @@ function verifyPassword(password, stored) {
 
 const SEED_USERS = [
   { email: 'meghan@realtimeconsultingservices.com', role: 'admin' },
-  { email: 'holly@tiner.com', role: 'client' },
+  { email: 'holly@tiner.com', role: 'admin' },
 ];
 
 async function ensureUsersTable() {
@@ -413,6 +413,9 @@ async function ensureUsersTable() {
       expires_at TIMESTAMPTZ NOT NULL,
       used_at    TIMESTAMPTZ
     )`);
+  // Both original users are admins (owner decision 2026-08-11); fix up any
+  // row created before that decision. Passwords are never touched here.
+  await pool.query(`UPDATE dashboard_users SET role = 'admin' WHERE email = 'holly@tiner.com' AND role <> 'admin'`);
   // Seed initial users with the legacy shared dashboard password. Never
   // overwrites an existing row, so later password changes stick.
   if (DASHBOARD_PASSWORD) {
@@ -802,6 +805,14 @@ async function requireAuth(req, res, next) {
 // Everything registered below this line requires a valid session.
 app.use(requireAuth);
 
+// Admin-only guard (runs after requireAuth, so req.userRole is set).
+// Normal users cannot change passwords or reach Team Performance.
+function requireAdminUser(req, res, next) {
+  if (req.userRole === 'admin') return next();
+  if (req.path.startsWith('/api/')) return res.status(403).json({ error: 'Admin access required.' });
+  return res.redirect('/');
+}
+
 // ── Account: who am I + change password ──────────────────────────────────
 app.get('/api/me', async (req, res) => {
   try {
@@ -813,7 +824,7 @@ app.get('/api/me', async (req, res) => {
   }
 });
 
-app.post('/api/change-password', express.json(), async (req, res) => {
+app.post('/api/change-password', requireAdminUser, express.json(), async (req, res) => {
   const current = String((req.body && req.body.current) || '');
   const next = String((req.body && req.body.next) || '');
   if (next.length < 8) return res.status(400).json({ error: 'New password must be at least 8 characters.' });
@@ -838,7 +849,7 @@ app.post('/api/change-password', express.json(), async (req, res) => {
 });
 
 // Simple server-rendered account page (linked from the dashboard header).
-app.get('/account', (req, res) => {
+app.get('/account', requireAdminUser, (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.type('html').send(authShell('Account', `
     <h1>Account</h1>
@@ -950,7 +961,7 @@ function verifyTeamToken(token) {
   } catch { return null; }
 }
 
-app.post('/api/team/login', express.json(), async (req, res) => {
+app.post('/api/team/login', requireAdminUser, express.json(), async (req, res) => {
   const lockKey = `team:${req.ip || 'unknown'}`;
   if (loginLockRemaining(lockKey) > 0) {
     return res.status(429).json({ error: 'Too many attempts. Please wait a few minutes and try again.' });
@@ -974,7 +985,7 @@ app.post('/api/team/login', express.json(), async (req, res) => {
 // Change the shared Team Performance password. Requires the current team
 // password, and the new one must differ from every dashboard sign-in
 // password so the two layers stay independent.
-app.post('/api/change-team-password', express.json(), async (req, res) => {
+app.post('/api/change-team-password', requireAdminUser, express.json(), async (req, res) => {
   const current = String((req.body && req.body.current) || '');
   const next = String((req.body && req.body.next) || '');
   if (next.length < 8) return res.status(400).json({ error: 'New password must be at least 8 characters.' });
@@ -1003,6 +1014,7 @@ app.post('/api/change-team-password', express.json(), async (req, res) => {
 });
 
 async function requireTeam(req, res, next) {
+  if (req.userRole !== 'admin') return res.status(403).json({ error: 'Admin access required.' });
   const tok = verifyTeamToken(req.get('X-Team-Token'));
   // Token must belong to THIS signed-in user and match the current team
   // password version (bumped on change → all old tokens die immediately).
