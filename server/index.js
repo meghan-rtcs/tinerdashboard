@@ -394,6 +394,7 @@ function verifyPassword(password, stored) {
 const SEED_USERS = [
   { email: 'meghan@realtimeconsultingservices.com', role: 'admin' },
   { email: 'holly@tiner.com', role: 'admin' },
+  { email: 'info@tiner.com', role: 'client' },
 ];
 
 async function ensureUsersTable() {
