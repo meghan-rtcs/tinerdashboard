@@ -67,21 +67,33 @@ const ENDPOINTS = {
 /** Fetch one report from the AppFolio proxy. */
 async function fetchReport(endpoint, params = {}) {
   const cfg = window.TINER_CONFIG;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 45000);
   const qs = new URLSearchParams({
     paginate_results: 'false',
     ...params,
   });
   const url = `${cfg.apiBase}/${endpoint}?${qs.toString()}`;
-  const res = await fetch(url, {
-    method: 'GET',
-    headers: { 'Accept': 'application/json' },
-    credentials: 'include',
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`AppFolio ${endpoint} → ${res.status} ${res.statusText}${text ? ': ' + text.slice(0, 200) : ''}`);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' },
+      credentials: 'include',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`AppFolio ${endpoint} → ${res.status} ${res.statusText}${text ? ': ' + text.slice(0, 200) : ''}`);
+    }
+    return await res.json();
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error(`AppFolio ${endpoint} timed out. Please try again.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
   }
-  return res.json();
 }
 
 /** Parallel fetch helper. Returns `{[key]: result | Error}`. */

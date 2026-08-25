@@ -143,15 +143,28 @@ async function fetchFromAppFolio(report, params, attempt = 0) {
   const v2Name = REPORT_MAP[report] || report;
   const url = `https://${APPFOLIO_SUBDOMAIN}.appfolio.com/api/v2/reports/${v2Name}.json`;
   const body = buildV2Body(params);
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: AUTH_HEADER,
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60000);
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: AUTH_HEADER,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error(`AppFolio ${report} timed out after 60 seconds`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+  }
   // On 429 back off and retry up to 2 times. AppFolio's rate limiter is
   // bursty — even within our 2.3s gap we can get throttled if a separate
   // request stream (e.g. trends + snapshot in parallel) was hot.
@@ -281,6 +294,21 @@ async function warmCacheOnBoot() {
   // and the cache key hashes the full param object. Must include it here or
   // every "warm" entry sits unreachable in cache while the user pays cold.
   const PAGINATE = { paginate_results: 'false' };
+  const ledgerJobs = [];
+  for (let year = today.getUTCFullYear() - 1; year <= today.getUTCFullYear(); year++) {
+    const lastQuarter = year === today.getUTCFullYear()
+      ? Math.floor(today.getUTCMonth() / 3) + 1
+      : 4;
+    for (let quarter = 1; quarter <= lastQuarter; quarter++) {
+      const startMonth = (quarter - 1) * 3;
+      const from = `${year}-${String(startMonth + 1).padStart(2, '0')}-01`;
+      const to = iso(new Date(Date.UTC(year, startMonth + 3, 0)));
+      ledgerJobs.push([
+        'general_ledger',
+        { ...PAGINATE, posted_on_from: from, posted_on_to: to, gl_account_ids: '25,23,57,106,114' },
+      ]);
+    }
+  }
   const JOBS = [
     // Param-less endpoints
     ['property_directory', { ...PAGINATE }],
@@ -301,10 +329,8 @@ async function warmCacheOnBoot() {
     ['delinquency',        { ...PAGINATE }],
     ['lease_expirations',  { ...PAGINATE }],
     ['tenant_directory',   { ...PAGINATE }],
-    // General ledger fee accounts for the 4% EPM commission (team.jsx ::
-    // COMMISSION_CFG — window = Jan 1 of LAST year so full-last-year
-    // commission is viewable). Account ids must match the browser exactly.
-    ['general_ledger',     { ...PAGINATE, posted_on_from: `${today.getUTCFullYear() - 1}-01-01`, gl_account_ids: '25,23,57,106,114' }],
+    // Quarter-sized ledger windows keep peak JSON parsing memory bounded.
+    ...ledgerJobs,
   ];
 
   console.log('[warm] pre-fetching snapshot reports…');
@@ -1618,20 +1644,29 @@ cron.schedule('30 2 * * *', () => {
   warmCacheOnBoot().catch(err => console.error('[warm] daily re-warm failed:', err));
 }, { timezone: 'America/Los_Angeles' });
 
-ensureTeamPerfTable().catch(err => console.error('[team] table init failed:', err));
-ensureForgotTable().catch(err => console.error('[auth] forgot table init failed:', err));
-ensureUsersTable().catch(err => console.error('[auth] users table init failed:', err));
-ensureSettingsTable().catch(err => console.error('[auth] settings table init failed:', err));
+async function startServer() {
+  // API routes must not race the tables they depend on after a deployment restart.
+  await Promise.all([
+    ensureTeamPerfTable(),
+    ensureForgotTable(),
+    ensureUsersTable(),
+    ensureSettingsTable(),
+  ]);
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Tiner Dashboard server listening on http://0.0.0.0:${PORT}`);
+    console.log(`AppFolio subdomain: ${APPFOLIO_SUBDOMAIN || '(not set)'}`);
+    console.log(`Daily snapshot scheduled for 02:00 America/Los_Angeles`);
+    // Kick off cache warm-up in the background; don't block boot.
+    setTimeout(() => warmCacheOnBoot().catch(err => console.warn('[warm] failed:', err)), 1000);
+    // Also ensure we have a snapshot for today so trend charts have at least
+    // one real data point. Skipped if today is already captured.
+    setTimeout(() => ensureTodaySnapshot().catch(err => console.warn('[snapshot] today failed:', err)), 90 * 1000);
+  });
+}
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Tiner Dashboard server listening on http://0.0.0.0:${PORT}`);
-  console.log(`AppFolio subdomain: ${APPFOLIO_SUBDOMAIN || '(not set)'}`);
-  console.log(`Daily snapshot scheduled for 02:00 America/Los_Angeles`);
-  // Kick off cache warm-up in the background; don't block boot.
-  setTimeout(() => warmCacheOnBoot().catch(err => console.warn('[warm] failed:', err)), 1000);
-  // Also ensure we have a snapshot for today so trend charts have at least
-  // one real data point. Skipped if today is already captured.
-  setTimeout(() => ensureTodaySnapshot().catch(err => console.warn('[snapshot] today failed:', err)), 90 * 1000);
+startServer().catch(err => {
+  console.error('[startup] failed:', err);
+  process.exit(1);
 });
 
 async function ensureTodaySnapshot() {

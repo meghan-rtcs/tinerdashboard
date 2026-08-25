@@ -604,6 +604,24 @@ function useTeamData(unlocked) {
     setState(s => ({ ...s, loading: true, error: null }));
     try {
       const A = window.TINER_API;
+      const now = new Date();
+      const ledgerJobs = [];
+      for (let year = now.getUTCFullYear() - 1; year <= now.getUTCFullYear(); year++) {
+        const lastQuarter = year === now.getUTCFullYear()
+          ? Math.floor(now.getUTCMonth() / 3) + 1
+          : 4;
+        for (let quarter = 1; quarter <= lastQuarter; quarter++) {
+          const startMonth = (quarter - 1) * 3;
+          const from = `${year}-${String(startMonth + 1).padStart(2, '0')}-01`;
+          const toDate = new Date(Date.UTC(year, startMonth + 3, 0));
+          const to = toDate.toISOString().slice(0, 10);
+          ledgerJobs.push(A.fetchReport('general_ledger', {
+            posted_on_from: from,
+            posted_on_to: to,
+            gl_account_ids: COMMISSION_GL_IDS,
+          }));
+        }
+      }
       // lease_expirations ignores from/to and returns ~7 months out — fetch plain.
       const raw = await (async () => {
         const jobs = {
@@ -617,11 +635,9 @@ function useTeamData(unlocked) {
           // tenant_directory: lease + move-in dates for every current/notice
           // tenant — the source for rebuilding past quarters' renewals.
           tenantDir:   A.fetchReport('tenant_directory', {}),
-          // GL fee accounts for the 4% commission, back to Jan 1 of LAST
-          // year (so last year's commission is viewable). NOTE: this report
-          // ignores from/to date params — posted_on_from is the honored one.
-          // Shape MUST match server warmCacheOnBoot (cache key = param hash).
-          generalLedger: A.fetchReport('general_ledger', { posted_on_from: `${new Date().getUTCFullYear() - 1}-01-01`, gl_account_ids: COMMISSION_GL_IDS }),
+          // Fetch the fee ledger in quarter-sized windows. A single 20-month
+          // payload can exhaust the production server while parsing JSON.
+          generalLedgerParts: Promise.all(ledgerJobs),
         };
         const entries = Object.entries(jobs);
         const settled = await Promise.allSettled(entries.map(([, p]) => p));
@@ -630,6 +646,10 @@ function useTeamData(unlocked) {
           if (settled[i].status === 'rejected') throw new Error(`Failed to load ${k}: ${settled[i].reason?.message || settled[i].reason}`);
           out[k] = settled[i].value;
         });
+        out.generalLedger = {
+          results: (out.generalLedgerParts || []).flatMap(part => part?.results || []),
+        };
+        delete out.generalLedgerParts;
         return out;
       })();
 

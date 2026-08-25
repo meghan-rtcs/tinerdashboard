@@ -322,27 +322,39 @@ function computeBonusYear(config, employees, scoresByEmployee, year) {
 /* ── API ─────────────────────────────────────────────────────────────── */
 
 async function bonusFetch(path, opts = {}) {
-  const res = await fetch(path, {
-    ...opts,
-    headers: {
-      'Accept': 'application/json',
-      'Content-Type': 'application/json',
-      'X-Team-Token': sessionStorage.getItem(BONUS_TOKEN_KEY) || '',
-      ...(opts.headers || {}),
-    },
-    credentials: 'include',
-  });
-  if (res.status === 401) {
-    sessionStorage.removeItem(BONUS_TOKEN_KEY);
-    const err = new Error('unauthorized');
-    err.unauthorized = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch(path, {
+      ...opts,
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-Team-Token': sessionStorage.getItem(BONUS_TOKEN_KEY) || '',
+        ...(opts.headers || {}),
+      },
+      credentials: 'include',
+      signal: controller.signal,
+    });
+    if (res.status === 401) {
+      sessionStorage.removeItem(BONUS_TOKEN_KEY);
+      const err = new Error('unauthorized');
+      err.unauthorized = true;
+      throw err;
+    }
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || `${path} → ${res.status}`);
+    }
+    return await res.json();
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('The server took too long to respond. Please try again.');
+    }
     throw err;
+  } finally {
+    clearTimeout(timeout);
   }
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `${path} → ${res.status}`);
-  }
-  return res.json();
 }
 
 /* ── Small UI pieces ─────────────────────────────────────────────────── */
