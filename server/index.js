@@ -1411,45 +1411,97 @@ app.get('/api/team/month-ends', requireTeam, async (_req, res) => {
   const REPORTS = ['delinquency', 'unit_vacancy', 'unit_directory'];
   const TOLERANCE_DAYS = 7;
   try {
-    const r = await pool.query(
-      `SELECT DISTINCT ON (report, snapshot_date) report, snapshot_date, data
-       FROM daily_snapshots
-       WHERE report = ANY($1) AND NOT (params ? 'property_group_id')
-       ORDER BY report, snapshot_date`,
-      [REPORTS]
-    );
-    // date → {report → rows}
-    const byDate = new Map();
-    for (const row of r.rows) {
-      const d = row.snapshot_date.toISOString().slice(0, 10);
-      if (!byDate.has(d)) byDate.set(d, {});
-      byDate.get(d)[row.report] = (row.data && row.data.results) || [];
-    }
-    // Dates where ALL three reports exist (they snapshot together, but be safe).
-    const complete = [...byDate.keys()].filter(d => REPORTS.every(rep => byDate.get(d)[rep])).sort();
-
     const today = todayInLA();
     const year = Number(today.slice(0, 4));
-    const monthEnds = [];
-    for (let m = 1; m <= 12; m++) {
-      const lastDay = new Date(Date.UTC(year, m, 0)).getUTCDate();
-      const me = `${year}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-      if (me > today) break;
-      const floor = new Date(Date.UTC(year, m - 1, lastDay - TOLERANCE_DAYS)).toISOString().slice(0, 10);
-      const pick = complete.filter(d => d <= me && d >= floor).pop();
-      if (!pick) continue;
-      const pack = byDate.get(pick);
-      monthEnds.push({
-        monthEnd: me,
-        snapshotDate: pick,
-        delinquency: pack.delinquency.map(x => ({
-          property_id: x.property_id, delinquent_rent: x.delinquent_rent,
-          tenant_status: x.tenant_status, move_in: x.move_in, name: x.name, unit: x.unit,
-        })),
-        vacancy: pack.unit_vacancy.map(x => ({ property_id: x.property_id, unit_status: x.unit_status })),
-        units: pack.unit_directory.map(x => ({ property_id: x.property_id, rentable: x.rentable })),
-      });
+    const currentMonth = Number(today.slice(5, 7));
+    const r = await pool.query(
+      `WITH month_ends AS (
+         SELECT (make_date($1, m, 1) + interval '1 month - 1 day')::date AS month_end
+         FROM generate_series(1, $2) AS m
+       ),
+       complete_dates AS (
+         SELECT snapshot_date
+         FROM daily_snapshots
+         WHERE report = ANY($4)
+           AND NOT (params ? 'property_group_id')
+         GROUP BY snapshot_date
+         HAVING COUNT(DISTINCT report) = cardinality($4)
+       ),
+       picks AS (
+         SELECT me.month_end,
+                (SELECT MAX(cd.snapshot_date)
+                   FROM complete_dates cd
+                  WHERE cd.snapshot_date BETWEEN me.month_end - $3 AND me.month_end
+                ) AS snapshot_date
+         FROM month_ends me
+       ),
+       chosen AS (
+         SELECT p.month_end, p.snapshot_date, rep.report, snap.data
+         FROM picks p
+         CROSS JOIN unnest($4::text[]) AS rep(report)
+         CROSS JOIN LATERAL (
+           SELECT ds.data
+           FROM daily_snapshots ds
+           WHERE ds.snapshot_date = p.snapshot_date
+             AND ds.report = rep.report
+             AND NOT (ds.params ? 'property_group_id')
+           ORDER BY ds.created_at DESC
+           LIMIT 1
+         ) snap
+         WHERE p.snapshot_date IS NOT NULL
+       )
+       SELECT month_end, snapshot_date, report,
+         CASE report
+           WHEN 'delinquency' THEN (
+             SELECT COALESCE(jsonb_agg(jsonb_build_object(
+               'property_id', x->'property_id',
+               'delinquent_rent', x->'delinquent_rent',
+               'tenant_status', x->'tenant_status',
+               'move_in', x->'move_in',
+               'name', x->'name',
+               'unit', x->'unit'
+             )), '[]'::jsonb)
+             FROM jsonb_array_elements(COALESCE(data->'results', '[]'::jsonb)) x
+           )
+           WHEN 'unit_vacancy' THEN (
+             SELECT COALESCE(jsonb_agg(jsonb_build_object(
+               'property_id', x->'property_id',
+               'unit_status', x->'unit_status'
+             )), '[]'::jsonb)
+             FROM jsonb_array_elements(COALESCE(data->'results', '[]'::jsonb)) x
+           )
+           WHEN 'unit_directory' THEN (
+             SELECT COALESCE(jsonb_agg(jsonb_build_object(
+               'property_id', x->'property_id',
+               'rentable', x->'rentable'
+             )), '[]'::jsonb)
+             FROM jsonb_array_elements(COALESCE(data->'results', '[]'::jsonb)) x
+           )
+         END AS trimmed_rows
+       FROM chosen
+       ORDER BY month_end, report`,
+      [year, currentMonth, TOLERANCE_DAYS, REPORTS]
+    );
+    const byMonthEnd = new Map();
+    for (const row of r.rows) {
+      const me = row.month_end.toISOString().slice(0, 10);
+      if (!byMonthEnd.has(me)) {
+        byMonthEnd.set(me, {
+          monthEnd: me,
+          snapshotDate: row.snapshot_date.toISOString().slice(0, 10),
+        });
+      }
+      byMonthEnd.get(me)[row.report] = row.trimmed_rows || [];
     }
+    const monthEnds = [...byMonthEnd.values()]
+      .filter(pack => REPORTS.every(rep => Array.isArray(pack[rep])))
+      .map(pack => ({
+        monthEnd: pack.monthEnd,
+        snapshotDate: pack.snapshotDate,
+        delinquency: pack.delinquency,
+        vacancy: pack.unit_vacancy,
+        units: pack.unit_directory,
+      }));
     res.json({ monthEnds });
   } catch (err) {
     console.error('[team month-ends] failed:', err);

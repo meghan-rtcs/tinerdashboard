@@ -9,6 +9,7 @@ Delinquency KPI is the paid-on-time % at each MONTH-END in the quarter, averaged
 
 **How to apply:**
 - Server picks the nearest complete snapshot ≤7 days before each month-end; months without a close-enough snapshot are omitted (never fabricated) and listed as missing in the UI.
+- Month-end SQL must select only those nearest dates and project the few KPI fields inside PostgreSQL. Never load full snapshot history into Node first; unit/tenant history is hundreds of MB and exhausts the production heap.
 - Client applies the same filters as the live path: group filter + non-revenue-unit exclusion (`rentable: No`), occupied = units − unrented − vacant-rented, 3-day move-in grace against the snapshot's own date.
 - Quarters with no snapshots: retro shows "can't be scored honestly"; live quarter falls back to today's figure, clearly labeled (fetch failure vs no month-end closed are distinguished).
 
