@@ -317,7 +317,7 @@ function App() {
 
       {tab === 'team' ? (
         <main className="main">
-          <TeamSection/>
+          <TeamSection dashboardRaw={lastSyncedAt ? envelope.raw : null}/>
         </main>
       ) : (
       <main className="main">

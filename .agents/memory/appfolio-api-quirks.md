@@ -68,8 +68,11 @@ called directly. Handle both: `Array.isArray(data) ? data : data.results`.
 Large cached AppFolio reports must be read sequentially, even when PostgreSQL
 already has every response. Parallel JSONB reads cause the Node PostgreSQL
 driver to materialize several large documents simultaneously and can exhaust
-the production VM heap. Split long ledger windows into quarter-sized cache
-entries and fetch each report/cache entry one at a time.
+the production VM heap. AppFolio background refreshes must also serialize the
+entire request/response/JSON-parse lifecycle; spacing request starts is not
+enough because slow responses can still finish together. Split long ledger
+windows into quarter-sized cache entries and fetch each report/cache entry one
+at a time.
 
 **Why:** Parallel Team Performance cache reads repeatedly pushed the production
 process to its heap limit and left Quarterly Merit Pay on an endless loader.

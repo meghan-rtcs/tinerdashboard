@@ -138,7 +138,19 @@ function throttle() {
   return chain;
 }
 
-async function fetchFromAppFolio(report, params, attempt = 0) {
+// Serialize the full AppFolio request lifecycle, including response parsing.
+// Merely spacing request start times still allows several large responses to
+// finish and JSON.parse concurrently, which can exhaust the production heap.
+let appFolioRequestChain = Promise.resolve();
+function fetchFromAppFolio(report, params, attempt = 0) {
+  const request = appFolioRequestChain.then(
+    () => fetchFromAppFolioNow(report, params, attempt)
+  );
+  appFolioRequestChain = request.catch(() => {});
+  return request;
+}
+
+async function fetchFromAppFolioNow(report, params, attempt = 0) {
   await throttle();
   const v2Name = REPORT_MAP[report] || report;
   const url = `https://${APPFOLIO_SUBDOMAIN}.appfolio.com/api/v2/reports/${v2Name}.json`;
@@ -172,7 +184,7 @@ async function fetchFromAppFolio(report, params, attempt = 0) {
     const backoff = 5000 * (attempt + 1);
     console.warn(`[appfolio] 429 on ${report}, backing off ${backoff}ms (attempt ${attempt + 1})`);
     await new Promise(r => setTimeout(r, backoff));
-    return fetchFromAppFolio(report, params, attempt + 1);
+    return fetchFromAppFolioNow(report, params, attempt + 1);
   }
   const text = await res.text();
   let data;

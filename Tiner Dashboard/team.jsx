@@ -596,7 +596,7 @@ function kpiHits(kpis) {
 
 /* ── Data hook ───────────────────────────────────────────────────────── */
 
-function useTeamData(unlocked) {
+function useTeamData(unlocked, dashboardRaw) {
   const [state, setState] = useStateT({ loading: false, error: null, td: null });
 
   const load = useCallbackT(async () => {
@@ -629,19 +629,29 @@ function useTeamData(unlocked) {
         // every response is already cached.
         const jobs = {
           groups:      () => A.fetchReport('property_group_directory', {}),
-          units:       () => A.fetchReport('unit_directory', {}),
-          properties:  () => A.fetchReport('property_directory', {}),
-          vacancy:     () => A.fetchReport('unit_vacancy', {}),
-          delinquency: () => A.fetchReport('delinquency', {}),
-          unitTurns:   () => A.fetchReport('unit_turn_detail', {}),
-          leaseExp:    () => A.fetchReport('lease_expirations', {}),
+          ...(!dashboardRaw?.units ? { units: () => A.fetchReport('unit_directory', {}) } : {}),
+          ...(!dashboardRaw?.properties ? { properties: () => A.fetchReport('property_directory', {}) } : {}),
+          ...(!dashboardRaw?.vacancy ? { vacancy: () => A.fetchReport('unit_vacancy', {}) } : {}),
+          ...(!dashboardRaw?.delinquency ? { delinquency: () => A.fetchReport('delinquency', {}) } : {}),
+          ...(!dashboardRaw?.unitTurns ? { unitTurns: () => A.fetchReport('unit_turn_detail', {}) } : {}),
+          ...(!dashboardRaw?.leaseExp ? { leaseExp: () => A.fetchReport('lease_expirations', {}) } : {}),
           // tenant_directory: lease + move-in dates for every current/notice
           // tenant — the source for rebuilding past quarters' renewals.
-          tenantDir:   () => A.fetchReport('tenant_directory', {}),
+          ...(!dashboardRaw?.tenantDir ? { tenantDir: () => A.fetchReport('tenant_directory', {}) } : {}),
           // Fetch the fee ledger in quarter-sized windows. A single 20-month
           // payload can exhaust the production server while parsing JSON.
         };
-        const out = {};
+        // Reuse report objects already loaded by the main Dashboard. These are
+        // the same AppFolio sources and do not need another server round trip.
+        const out = dashboardRaw ? {
+          units: dashboardRaw.units,
+          properties: dashboardRaw.properties,
+          vacancy: dashboardRaw.vacancy,
+          delinquency: dashboardRaw.delinquency,
+          unitTurns: dashboardRaw.unitTurns,
+          leaseExp: dashboardRaw.leaseExp,
+          tenantDir: dashboardRaw.tenantDir,
+        } : {};
         for (const [key, fetchJob] of Object.entries(jobs)) {
           try {
             out[key] = await fetchJob();
@@ -726,7 +736,7 @@ function useTeamData(unlocked) {
       console.error('[team] load failed:', err);
       setState(s => ({ ...s, loading: false, error: err.message || String(err) }));
     }
-  }, [unlocked]);
+  }, [unlocked, dashboardRaw]);
 
   useEffectT(() => { load(); }, [load]);
   return { ...state, refresh: load };
@@ -888,7 +898,7 @@ function QuarterTrend({ snapshots, groupId }) {
 
 /* ── Main tab component ──────────────────────────────────────────────── */
 
-function TeamPerformance() {
+function TeamPerformance({ dashboardRaw }) {
   const [unlocked, setUnlocked] = useStateT(() => !!getTeamToken());
   const [groupId, setGroupId] = useStateT('all');
   const [period, setPeriod] = useStateT('q' + currentQuarter().quarter);
@@ -900,7 +910,7 @@ function TeamPerformance() {
   // Canonical quarter comes back from the server (America/Los_Angeles) with
   // each snapshot upsert; the client-local value is only the initial guess.
   const [serverQuarter, setServerQuarter] = useStateT(null);
-  const { loading, error, td, refresh } = useTeamData(unlocked);
+  const { loading, error, td, refresh } = useTeamData(unlocked, dashboardRaw);
 
   const { year, quarter } = serverQuarter || currentQuarter();
 

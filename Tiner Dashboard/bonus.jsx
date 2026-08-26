@@ -1174,7 +1174,7 @@ const SUB_TABS = [
   ['bonus', 'Year-End Bonus',      'Annual discretionary bonus, all staff'],
 ];
 
-function TeamSection() {
+function TeamSection({ dashboardRaw }) {
   const [unlocked, setUnlocked] = useStateB(() => !!sessionStorage.getItem(BONUS_TOKEN_KEY));
   const [sub, setSub] = useStateB('merit');
 
@@ -1208,7 +1208,7 @@ function TeamSection() {
         })}
       </div>
 
-      {sub === 'merit' ? <TeamPerformance/> : <YearEndBonus/>}
+      {sub === 'merit' ? <TeamPerformance dashboardRaw={dashboardRaw}/> : <YearEndBonus/>}
     </React.Fragment>
   );
 }
