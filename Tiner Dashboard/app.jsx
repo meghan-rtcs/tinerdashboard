@@ -20,7 +20,7 @@ function TinerLogo() {
 
 /* ── Async data hook ────────────────────────────────────────────────── */
 
-function useDashboardData(rangeKey) {
+function useDashboardData(rangeKey, enabled) {
   const [state, setState] = useStateA({
     loading: true,
     error: null,
@@ -28,14 +28,19 @@ function useDashboardData(rangeKey) {
     lastSyncedAt: null,
   });
   const reqRef = useRefA(0);
+  const abortRef = useRefA(null);
 
   const load = useCallbackA(async () => {
+    if (!enabled) return;
     const req = ++reqRef.current;
+    if (abortRef.current) abortRef.current.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setState(s => ({ ...s, loading: true, error: null }));
     try {
       // Phase 1: raw snapshot data (no portfolio filter — filtering happens
       // client-side via computeViewForPortfolio).
-      const envelope = await window.TINER_API.loadDashboard(rangeKey);
+      const envelope = await window.TINER_API.loadDashboard(rangeKey, { signal: controller.signal });
       if (req !== reqRef.current) return;
       // Keep any previously loaded trend history — it does not depend on the
       // selected range, and dropping it here made every trend chart blank out
@@ -58,7 +63,7 @@ function useDashboardData(rangeKey) {
         // Share one in-flight download between concurrent loads (e.g. a poll
         // firing right as the TTL expires) so we never fetch history twice.
         if (!window.__tinerTrendPromise) {
-          window.__tinerTrendPromise = window.TINER_API.loadDashboardTrends()
+          window.__tinerTrendPromise = window.TINER_API.loadDashboardTrends({ signal: controller.signal })
             .then((data) => { window.__tinerTrendCache = { at: Date.now(), data }; return data; })
             .finally(() => { window.__tinerTrendPromise = null; });
         }
@@ -67,21 +72,32 @@ function useDashboardData(rangeKey) {
       if (req !== reqRef.current) return;
       setState(s => ({ ...s, envelope: { ...s.envelope, rawTrend }, lastSyncedAt: new Date() }));
     } catch (err) {
+      if (err && err.name === 'AbortError') return;
       if (req !== reqRef.current) return;
       console.error('[Tiner] loadDashboard failed:', err);
       setState(s => ({ ...s, loading: false, error: err.message || String(err) }));
     }
-  }, [rangeKey]);
+  }, [rangeKey, enabled]);
 
-  useEffectA(() => { load(); }, [load]);
+  useEffectA(() => {
+    if (enabled) load();
+    else {
+      reqRef.current++;
+      if (abortRef.current) abortRef.current.abort();
+      setState(s => ({ ...s, loading: false }));
+    }
+    return () => {
+      if (abortRef.current) abortRef.current.abort();
+    };
+  }, [load, enabled]);
 
   // Auto-refresh
   useEffectA(() => {
     const ms = window.TINER_CONFIG.pollIntervalMs;
-    if (!ms) return;
+    if (!ms || !enabled) return;
     const id = setInterval(load, ms);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, enabled]);
 
   return { ...state, refresh: load };
 }
@@ -183,7 +199,7 @@ function App() {
   const rangeKey = window.TINER_DATA.RANGES[tweaks.rangeKey] ? tweaks.rangeKey : 'current_month';
   const range = window.TINER_DATA.RANGES[rangeKey];
 
-  const { loading, error, envelope, lastSyncedAt, refresh } = useDashboardData(rangeKey);
+  const { loading, error, envelope, lastSyncedAt, refresh } = useDashboardData(rangeKey, tab === 'dashboard');
 
   // Filter the raw envelope by portfolio in-memory. This is what makes the
   // portfolio dropdown change instantly — no network call.

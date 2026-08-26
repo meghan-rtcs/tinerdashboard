@@ -76,7 +76,9 @@ process to its heap limit and left Quarterly Merit Pay on an endless loader.
 
 **How to apply:** caching reduces network latency, not JSON expansion memory.
 For multi-report screens, queue large cache reads instead of using
-`Promise.all`; use bounded date windows for high-volume reports.
+`Promise.all`; use bounded date windows for high-volume reports. Inactive tabs
+must abort their loaders so two data-heavy screens never compete in the
+background.
 
 # Applications source of truth
 

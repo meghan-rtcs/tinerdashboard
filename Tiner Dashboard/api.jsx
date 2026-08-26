@@ -65,10 +65,20 @@ const ENDPOINTS = {
 /* ── HTTP helper ────────────────────────────────────────────────────── */
 
 /** Fetch one report from the AppFolio proxy. */
-async function fetchReport(endpoint, params = {}) {
+async function fetchReport(endpoint, params = {}, options = {}) {
   const cfg = window.TINER_CONFIG;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 45000);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 45000);
+  const externalSignal = options.signal;
+  const abortFromCaller = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) abortFromCaller();
+    else externalSignal.addEventListener('abort', abortFromCaller, { once: true });
+  }
   const qs = new URLSearchParams({
     paginate_results: 'false',
     ...params,
@@ -87,12 +97,13 @@ async function fetchReport(endpoint, params = {}) {
     }
     return await res.json();
   } catch (err) {
-    if (err && err.name === 'AbortError') {
+    if (err && err.name === 'AbortError' && timedOut) {
       throw new Error(`AppFolio ${endpoint} timed out. Please try again.`);
     }
     throw err;
   } finally {
     clearTimeout(timeout);
+    if (externalSignal) externalSignal.removeEventListener('abort', abortFromCaller);
   }
 }
 
@@ -850,19 +861,22 @@ function transformPropertyRows(raw, kind /* rangeStart, rangeEnd unused */) {
 // vacancy, and lease_expirations, so requesting historical dates would just
 // return today's data N times. The cron writes one row per day; over time the
 // trend chart fills in with real history.
-async function loadHistorySnapshots() {
+async function loadHistorySnapshots(options = {}) {
   const reports = ['delinquency', 'unit_vacancy', 'renewal_offers', 'work_orders',
                    'lease_expirations', 'unit_turn_detail', 'tenant_tickler'];
   const base = (window.TINER_CONFIG.apiBase || '/api/appfolio').replace(/\/api\/appfolio$/, '');
   const out = {};
-  await Promise.all(reports.map(async (r) => {
+  // History responses can be multi-megabyte JSON documents. Read them one at
+  // a time so the production server never has to materialize all reports at
+  // once for one browser.
+  for (const r of reports) {
     try {
-      const res = await fetch(`${base}/api/history/${r}?days=400`);
-      if (!res.ok) { out[r] = []; return; }
+      const res = await fetch(`${base}/api/history/${r}?days=400`, { signal: options.signal });
+      if (!res.ok) { out[r] = []; continue; }
       const j = await res.json();
       out[r] = j.snapshots || [];
     } catch { out[r] = []; }
-  }));
+  }
 
   return out;  // { delinquency: [{date, results}], unit_vacancy: [...], ... }
 }
@@ -1060,7 +1074,7 @@ function computeTrendForPortfolio(history, propertyPortfolioIdx, portfolioId, hi
  * portfolio dropdown is instant and never hits the network.
  * @param {string} rangeKey  a key from TINER_DATA.RANGES
  */
-async function loadDashboard(rangeKey) {
+async function loadDashboard(rangeKey, options = {}) {
   const { from, to } = resolveRange(rangeKey);
   const reportParams = { from_date: from, to_date: to };
 
@@ -1073,40 +1087,44 @@ async function loadDashboard(rangeKey) {
   const fwd6mo   = new Date(today.getFullYear(), today.getMonth() + 6, 0);
   const renewalParams = { from_date: isoDate(back13mo), to_date: isoDate(fwd6mo) };
 
-  const raw = await fetchMany({
-    delinquency:  fetchReport(ENDPOINTS.delinquency, reportParams),
-    vacancy:      fetchReport(ENDPOINTS.unit_vacancy, reportParams),
-    units:        fetchReport(ENDPOINTS.unit_directory, {}),
-    leaseExp:     fetchReport(ENDPOINTS.lease_expirations, renewalParams),
-    renewalOff:   fetchReport(ENDPOINTS.renewal_offers, renewalParams),
-    tickler:      fetchReport(ENDPOINTS.tenant_tickler, {}),
+  const jobs = {
+    delinquency:  () => fetchReport(ENDPOINTS.delinquency, reportParams, options),
+    vacancy:      () => fetchReport(ENDPOINTS.unit_vacancy, reportParams, options),
+    units:        () => fetchReport(ENDPOINTS.unit_directory, {}, options),
+    leaseExp:     () => fetchReport(ENDPOINTS.lease_expirations, renewalParams, options),
+    renewalOff:   () => fetchReport(ENDPOINTS.renewal_offers, renewalParams, options),
+    tickler:      () => fetchReport(ENDPOINTS.tenant_tickler, {}, options),
     // tenant_directory: the only report with last_lease_renewal for EVERY
     // current tenant — feeds the renewal-rate card's Renewed counts. (Also
     // fetched in phase 2 for the trend card; server cache makes this cheap.)
-    tenantDir:    fetchReport(ENDPOINTS.tenant_directory, {}),
-    unitTurns:    fetchReport(ENDPOINTS.unit_turn_detail, {}),
+    tenantDir:    () => fetchReport(ENDPOINTS.tenant_directory, {}, options),
+    unitTurns:    () => fetchReport(ENDPOINTS.unit_turn_detail, {}, options),
     // Work orders: request every ACTIVE status explicitly — AppFolio's
     // default is only the 5 open codes (0,1,2,9,3). Codes 6/8/12 add
     // Waiting, Work Done, Ready to Bill. status_date=all disables the
     // report's default 3-month window so older active WOs aren't hidden.
     // Completed (4), Canceled (5), Completed No Need To Bill (7) stay
     // excluded — the card tracks work still in flight.
-    workOrders:   fetchReport(ENDPOINTS.work_orders, {
+    workOrders:   () => fetchReport(ENDPOINTS.work_orders, {
       work_order_statuses: '0,1,2,9,3,6,8,12',
       status_date: 'all',
-    }),
+    }, options),
     // Closed work orders (Completed 4, Canceled 5, Completed No Need To
     // Bill 7). Deliberately uses the report's DEFAULT 3-month status-date
     // window — all-time closed is ~48k rows, far too heavy for the browser
     // and not operationally useful. The card labels this "last 3 months".
-    workOrdersClosed: fetchReport(ENDPOINTS.work_orders, {
+    workOrdersClosed: () => fetchReport(ENDPOINTS.work_orders, {
       work_order_statuses: '4,5,7',
-    }),
-    properties:   fetchReport(ENDPOINTS.property_directory, {}),
-  });
-
-  for (const [k, v] of Object.entries(raw)) {
-    if (v instanceof Error) throw new Error(`Failed to load ${k}: ${v.message}`);
+    }, options),
+    properties:   () => fetchReport(ENDPOINTS.property_directory, {}, options),
+  };
+  const raw = {};
+  for (const [key, fetchJob] of Object.entries(jobs)) {
+    try {
+      raw[key] = await fetchJob();
+    } catch (err) {
+      throw new Error(`Failed to load ${key}: ${err?.message || err}`);
+    }
   }
 
   // Non-rev exclusion (unit_directory `rentable` = "No"): drop non-rev units
@@ -1138,20 +1156,19 @@ async function loadDashboard(rangeKey) {
 
 // Phase 2: trends. Pulled from our daily_snapshots table — see comment above
 // loadHistorySnapshots for why we don't fetch historical AppFolio reports.
-async function loadDashboardTrends() {
+async function loadDashboardTrends(options = {}) {
   try {
     // tenant_directory is fetched live (not from history snapshots): it is
     // the only report that carries last_lease_renewal for EVERY current
     // tenant. lease_expirations only lists leases expiring in the next ~7
     // months, so leases renewed recently (new expiry ~12 months out) vanish
     // from it and recent months read near-zero. See renewals trend below.
-    const [history, tenantDir] = await Promise.all([
-      loadHistorySnapshots(),
-      fetchReport(ENDPOINTS.tenant_directory, {}).catch((e) => {
+    const history = await loadHistorySnapshots(options);
+    const tenantDir = await fetchReport(ENDPOINTS.tenant_directory, {}, options).catch((e) => {
+        if (e && e.name === 'AbortError') throw e;
         console.warn('tenant_directory unavailable for renewals trend:', e);
         return null;
-      }),
-    ]);
+      });
     history.tenant_directory_live = Array.isArray(tenantDir)
       ? tenantDir
       : (tenantDir?.results || null);
