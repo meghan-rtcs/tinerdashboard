@@ -615,7 +615,7 @@ function useTeamData(unlocked) {
           const from = `${year}-${String(startMonth + 1).padStart(2, '0')}-01`;
           const toDate = new Date(Date.UTC(year, startMonth + 3, 0));
           const to = toDate.toISOString().slice(0, 10);
-          ledgerJobs.push(A.fetchReport('general_ledger', {
+          ledgerJobs.push(() => A.fetchReport('general_ledger', {
             posted_on_from: from,
             posted_on_to: to,
             gl_account_ids: COMMISSION_GL_IDS,
@@ -624,28 +624,35 @@ function useTeamData(unlocked) {
       }
       // lease_expirations ignores from/to and returns ~7 months out — fetch plain.
       const raw = await (async () => {
+        // Read the cached reports sequentially. Starting all of these large
+        // JSONB reads together can exceed the production VM's heap even when
+        // every response is already cached.
         const jobs = {
-          groups:      A.fetchReport('property_group_directory', {}),
-          units:       A.fetchReport('unit_directory', {}),
-          properties:  A.fetchReport('property_directory', {}),
-          vacancy:     A.fetchReport('unit_vacancy', {}),
-          delinquency: A.fetchReport('delinquency', {}),
-          unitTurns:   A.fetchReport('unit_turn_detail', {}),
-          leaseExp:    A.fetchReport('lease_expirations', {}),
+          groups:      () => A.fetchReport('property_group_directory', {}),
+          units:       () => A.fetchReport('unit_directory', {}),
+          properties:  () => A.fetchReport('property_directory', {}),
+          vacancy:     () => A.fetchReport('unit_vacancy', {}),
+          delinquency: () => A.fetchReport('delinquency', {}),
+          unitTurns:   () => A.fetchReport('unit_turn_detail', {}),
+          leaseExp:    () => A.fetchReport('lease_expirations', {}),
           // tenant_directory: lease + move-in dates for every current/notice
           // tenant — the source for rebuilding past quarters' renewals.
-          tenantDir:   A.fetchReport('tenant_directory', {}),
+          tenantDir:   () => A.fetchReport('tenant_directory', {}),
           // Fetch the fee ledger in quarter-sized windows. A single 20-month
           // payload can exhaust the production server while parsing JSON.
-          generalLedgerParts: Promise.all(ledgerJobs),
         };
-        const entries = Object.entries(jobs);
-        const settled = await Promise.allSettled(entries.map(([, p]) => p));
         const out = {};
-        entries.forEach(([k], i) => {
-          if (settled[i].status === 'rejected') throw new Error(`Failed to load ${k}: ${settled[i].reason?.message || settled[i].reason}`);
-          out[k] = settled[i].value;
-        });
+        for (const [key, fetchJob] of Object.entries(jobs)) {
+          try {
+            out[key] = await fetchJob();
+          } catch (err) {
+            throw new Error(`Failed to load ${key}: ${err?.message || err}`);
+          }
+        }
+        out.generalLedgerParts = [];
+        for (const fetchLedgerPart of ledgerJobs) {
+          out.generalLedgerParts.push(await fetchLedgerPart());
+        }
         out.generalLedger = {
           results: (out.generalLedgerParts || []).flatMap(part => part?.results || []),
         };

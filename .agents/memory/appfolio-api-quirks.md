@@ -63,6 +63,21 @@ the response actually changes). Params are silently ignored, never rejected.
 Some reports return a top-level JSON ARRAY instead of `{results: [...]}` when
 called directly. Handle both: `Array.isArray(data) ? data : data.results`.
 
+# Cached report concurrency
+
+Large cached AppFolio reports must be read sequentially, even when PostgreSQL
+already has every response. Parallel JSONB reads cause the Node PostgreSQL
+driver to materialize several large documents simultaneously and can exhaust
+the production VM heap. Split long ledger windows into quarter-sized cache
+entries and fetch each report/cache entry one at a time.
+
+**Why:** Parallel Team Performance cache reads repeatedly pushed the production
+process to its heap limit and left Quarterly Merit Pay on an endless loader.
+
+**How to apply:** caching reduces network latency, not JSON expansion memory.
+For multi-report screens, queue large cache reads instead of using
+`Promise.all`; use bounded date windows for high-volume reports.
+
 # Applications source of truth
 
 As of July 2026 the business is OFF Aptly — applications must come from
