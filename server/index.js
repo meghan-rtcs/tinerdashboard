@@ -1416,8 +1416,8 @@ app.get('/api/team/month-ends', requireTeam, async (_req, res) => {
     const currentMonth = Number(today.slice(5, 7));
     const r = await pool.query(
       `WITH month_ends AS (
-         SELECT (make_date($1, m, 1) + interval '1 month - 1 day')::date AS month_end
-         FROM generate_series(1, $2) AS m
+         SELECT (make_date($1::int, m, 1) + interval '1 month - 1 day')::date AS month_end
+         FROM generate_series(1, $2::int) AS m
        ),
        complete_dates AS (
          SELECT snapshot_date
@@ -1431,7 +1431,7 @@ app.get('/api/team/month-ends', requireTeam, async (_req, res) => {
          SELECT me.month_end,
                 (SELECT MAX(cd.snapshot_date)
                    FROM complete_dates cd
-                  WHERE cd.snapshot_date BETWEEN me.month_end - $3 AND me.month_end
+                  WHERE cd.snapshot_date BETWEEN me.month_end - $3::int AND me.month_end
                 ) AS snapshot_date
          FROM month_ends me
        ),
