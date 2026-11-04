@@ -367,14 +367,12 @@ function App() {
               <MoveInsSection data={data} trend={trend} months={months} rows={rows} portfolioId={portfolioId} onDrill={drill}/>
               <WorkOrdersSection data={data} onDrill={drill}/>
               <VacancySection data={data} trend={trend} months={months} onDrill={drill}/>
-              <div className="span-2">
+              {/* Properties + Non-Rev stacked in the column beside Vacancy */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 18, minWidth: 0 }}>
                 <PropertiesSection data={data} onDrill={drill}/>
-              </div>
-
-              {/* Non-rev audit — properties excluded from every metric above */}
-              <div className="span-2">
                 <NonRevSection data={data} onDrill={drill}/>
               </div>
+
 
               {/* Applications (AppFolio rental_applications) — full width, appended to the single tab */}
               <div className="span-2">

@@ -717,11 +717,9 @@ function PropertiesSection({ data, onDrill }) {
         <div className="v" style={{ color: C.red }}>−{p.lost}</div>
       </div>
 
-      <div className="callout" style={{ marginTop: 12 }}>
-        Gained and Lost count <strong>properties</strong> over independent rolling
-        windows (Gained looks back 90 days; Lost spans 30 days back to 60 days
-        ahead), so they overlap and <strong>do not add up to</strong> the totals
-        above — read them as churn signals, not a net change.
+      <div className="callout" style={{ marginTop: 8 }}>
+        Gained (last 90 days) and Lost (−30 to +60 days) use separate windows, so
+        they <strong>don't add up to</strong> the totals — read them as churn, not net change.
       </div>
     </SectionCard>
   );

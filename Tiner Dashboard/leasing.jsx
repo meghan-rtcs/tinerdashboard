@@ -77,6 +77,29 @@ function lsgDate(v) {
   if (v instanceof Date) return isNaN(v) ? null : v;
   let s = String(v).trim();
   if (!s) return null;
+  // ShowMojo format: "27 Oct 2026, 11:02PM  PST" (or date only: "26 Oct 2026").
+  // Wall-clock time in the account's zone (America/Los_Angeles); the PST/PDT
+  // label is unreliable, so resolve the real offset for that date instead.
+  const sm = s.match(/^(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4})(?:,?\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm])?)?/);
+  if (sm) {
+    const mon = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(sm[2].toLowerCase());
+    if (mon >= 0) {
+      let h = sm[4] ? Number(sm[4]) : 0;
+      const ap = sm[6] ? sm[6].toLowerCase() : '';
+      if (ap === 'pm' && h < 12) h += 12;
+      if (ap === 'am' && h === 12) h = 0;
+      const wall = Date.UTC(Number(sm[3]), mon, Number(sm[1]), h, sm[5] ? Number(sm[5]) : 0);
+      const laOffsetMin = (t) => {
+        const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hourCycle: 'h23',
+          year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(new Date(t));
+        const g = (k) => Number(p.find((x) => x.type === k).value);
+        return (Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute')) - t) / 60000;
+      };
+      let t = wall - laOffsetMin(wall) * 60000;
+      t = wall - laOffsetMin(t) * 60000;
+      return new Date(t);
+    }
+  }
   // "2026-11-04 14:30:00" and "11/04/2026 2:30 PM" both parse once normalized.
   if (/^\d{4}-\d{2}-\d{2} \d/.test(s)) s = s.replace(' ', 'T');
   const d = new Date(s);
@@ -157,7 +180,12 @@ function lsgNormalizeListing(row) {
     status,
     onMarket,
     url: row.short_url || null,
-    agents: row.team_members || '',
+    agents: Array.isArray(row.team_members) ? row.team_members.join(', ') : String(row.team_members || ''),
+    unit: row.unit || '',
+    beds: row.bedrooms ?? null,
+    baths: (Number(row.full_bathrooms) || 0) + (Number(row.partial_bathrooms) || 0) * 0.5 || null,
+    sqft: Number(String(row.square_feet || '').replace(/[^0-9.]/g, '')) || null,
+    lastOnMarket: row.last_on_market || null,
     photo: null,
   };
 }
@@ -465,22 +493,30 @@ function LongestOnMarketCard({ sm, m }) {
       action={<a className="lsg-link" href="https://showmojo.com/listings" target="_blank" rel="noopener">See All</a>}
       source="Source: ShowMojo detailed listing data. Percentage compares each listing to the average days on market across all active listings.">
       {m && (
-        <div className="lsg-listings">
-          {m.longest.map((l) => (
-            <a className="lsg-listing" key={l.uid || l.address} href={l.url || undefined} target="_blank" rel="noopener">
-              <div className="lsg-listing-photo" style={l.photo ? { backgroundImage: `url(${l.photo})` } : undefined}>
-                {!l.photo && Icon.building()}
-              </div>
-              <div className="lsg-listing-row">
-                <div className="lsg-listing-addr" title={l.address}>{l.address}</div>
-                <div className="lsg-listing-rent">{l.rent ? `${fmt.money(l.rent)}/mo` : '—'}</div>
-              </div>
-              <div className="lsg-listing-row">
-                <div className="appn-stat-sub" style={{ margin: 0 }}>{l.dom} days on market</div>
-                {l.vsAvgPct != null && <Delta value={l.vsAvgPct} inverted/>}
-              </div>
-            </a>
-          ))}
+        <div style={{ overflowX: 'auto' }}>
+          <table className="dt-table">
+            <thead>
+              <tr>
+                <th>Address</th><th>Unit</th><th>Rent</th><th>Bd/Ba</th><th>Sq Ft</th>
+                <th>Days on Market</th><th>vs Avg</th><th>On Market Since</th><th>Agents</th>
+              </tr>
+            </thead>
+            <tbody>
+              {m.longest.map((l) => (
+                <tr key={l.uid || l.address}>
+                  <td>{l.url ? <a href={l.url} target="_blank" rel="noopener">{l.address}</a> : l.address}</td>
+                  <td>{l.unit || '—'}</td>
+                  <td>{l.rent ? `${fmt.money(l.rent)}/mo` : '—'}</td>
+                  <td>{l.beds ?? '—'} / {l.baths ?? '—'}</td>
+                  <td>{l.sqft ? l.sqft.toLocaleString() : '—'}</td>
+                  <td><strong>{l.dom}</strong></td>
+                  <td>{l.vsAvgPct != null ? <Delta value={l.vsAvgPct} inverted/> : '—'}</td>
+                  <td>{l.lastOnMarket ? l.lastOnMarket : '—'}</td>
+                  <td>{l.agents || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </LsgCard>
