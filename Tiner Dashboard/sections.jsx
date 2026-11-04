@@ -61,6 +61,35 @@ function TrendPlaceholder({ historyMonths, height = 150, label = '12-month trend
   );
 }
 
+// ================ Portfolio size KPI row ================
+// Total Units / Properties / Units Gained / Units Lost. All four read
+// property_directory + unit_directory (active-only, non-rev excluded) and are
+// live — independent of the toolbar date range. Gained/Lost are the last 30
+// days. (Non-revenue is already covered by NonRevSection below.)
+function PortfolioKpiRow({ data, onDrill }) {
+  const p = data.properties;
+  const w = p.unit_movement_window;
+  const since = w ? `since ${w.from}` : 'last 30 days';
+  return (
+    <div className="stats-strip">
+      <StatCard live label="Total Units" value={fmt.num(data.vacancy.total_units)}
+        sub={`${fmt.num(p.total_properties)} properties`}
+        accentColor={C.neutral} onClick={() => onDrill('properties_all')}/>
+      <StatCard live label="Properties" value={fmt.num(p.total_properties)}
+        sub="active properties"
+        accentColor={C.neutral} onClick={() => onDrill('properties_all')}/>
+      <StatCard live label="Units Gained" value={fmt.num(p.units_gained_30)}
+        sub={`${since} · property created`}
+        tone={p.units_gained_30 > 0 ? C.good : undefined}
+        accentColor={C.good} onClick={() => onDrill('units_gained_30')}/>
+      <StatCard live label="Units Lost" value={fmt.num(p.units_lost_30)}
+        sub={`${since} · management ended`}
+        tone={p.units_lost_30 > 0 ? C.red : undefined}
+        accentColor={C.red} onClick={() => onDrill('units_lost_30')}/>
+    </div>
+  );
+}
+
 // ================ Top stats strip ================
 function TopStrip({ data, trend, onDrill }) {
   const d = data.delinquency;
@@ -724,6 +753,6 @@ function NonRevSection({ data, onDrill }) {
 }
 
 Object.assign(window, {
-  TopStrip, RenewalsSection, RenewalRateSection, DelinquencySection, UnitTurnsSection, MoveInsSection,
+  TopStrip, PortfolioKpiRow, RenewalsSection, RenewalRateSection, DelinquencySection, UnitTurnsSection, MoveInsSection,
   WorkOrdersSection, VacancySection, PropertiesSection, NonRevSection, C,
 });

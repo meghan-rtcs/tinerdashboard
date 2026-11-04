@@ -818,6 +818,44 @@ function propertyWindows() {
   };
 }
 
+// Units gained / lost — last 30 days, built from property_directory.
+//   Gained = units on properties whose Created At (falling back to
+//            management_start_date if the report omits it) is in the window.
+//   Lost   = units on properties whose management_end_date is in the window
+//            (past 30 days only — "since", so no future offboards).
+const UNIT_MOVEMENT_DAYS = 30;
+function unitMovementWindow() {
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const today = new Date();
+  const from = new Date(today); from.setDate(from.getDate() - UNIT_MOVEMENT_DAYS);
+  return { from: iso(from), to: iso(today) };
+}
+const propCreatedDate = (p) => String(p.created_at || p.management_start_date || '').slice(0, 10);
+function unitMovementRows(raw, kind) {
+  const w = unitMovementWindow();
+  const dateOf = kind === 'gained' ? propCreatedDate : (p) => String(p.management_end_date || '').slice(0, 10);
+  return activeProperties(raw)
+    .filter(p => { const d = dateOf(p); return d && d >= w.from && d <= w.to; })
+    .map((p, i) => ({
+      id: p.property_id || i,
+      property: p.property_name || '—',
+      address:  p.property_address || '—',
+      units:    Number(p.units) || 0,
+      date:     dateOf(p),
+      portfolio: PORTFOLIO_KEY(p),
+    }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+}
+function transformAllPropertyRows(raw) {
+  return activeProperties(raw).map((p, i) => ({
+    id: p.property_id || i,
+    property: p.property_name || '—',
+    address:  p.property_address || '—',
+    units:    Number(p.units) || 0,
+    portfolio: PORTFOLIO_KEY(p),
+  })).sort((a, b) => a.property.localeCompare(b.property));
+}
+
 function transformProperties(raw /* rangeStart, rangeEnd unused */) {
   const rows = activeProperties(raw);  // active-only, so counts reconcile with the totals
   const w = propertyWindows();
@@ -830,6 +868,9 @@ function transformProperties(raw /* rangeStart, rangeEnd unused */) {
     total_units: rows.reduce((s, p) => s + (Number(p.units) || 0), 0),
     gained_window: { from: w.gainedFrom, to: w.gainedTo },
     lost_window:   { from: w.lostFrom,   to: w.lostTo },
+    units_gained_30: unitMovementRows(raw, 'gained').reduce((s, r) => s + r.units, 0),
+    units_lost_30:   unitMovementRows(raw, 'lost').reduce((s, r) => s + r.units, 0),
+    unit_movement_window: unitMovementWindow(),
   };
 }
 
@@ -1253,6 +1294,9 @@ function computeViewForPortfolio(envelope, portfolioId) {
       renewalsNotice:    transformRenewalsNoticeRows(fLeases, propertyPortfolioIdx),
       propertiesGained:  transformPropertyRows(fProps, 'gained', range.from, range.to),
       propertiesLost:    transformPropertyRows(fProps, 'lost', range.from, range.to),
+      unitsGained30:     unitMovementRows(fProps, 'gained'),
+      unitsLost30:       unitMovementRows(fProps, 'lost'),
+      allProperties:     transformAllPropertyRows(fProps),
       nonRevProperties:  nonRevProps,
     },
   };

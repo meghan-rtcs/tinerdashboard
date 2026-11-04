@@ -76,7 +76,7 @@ function Delta({ value, inverted = false, suffix = '%' }) {
 }
 
 // ---------- KPI top stat card ----------
-function StatCard({ label, value, valueUnit, sub, deltaPct, deltaInverted, accentColor, sparkData, sparkColor, onClick, alert, icon }) {
+function StatCard({ label, value, valueUnit, sub, deltaPct, deltaInverted, accentColor, sparkData, sparkColor, onClick, alert, icon, live, tone }) {
   return (
     <div className={`stat-card ${alert ? 'alert' : ''}`} onClick={onClick} role="button" tabIndex="0">
       <div className="label">
@@ -84,8 +84,14 @@ function StatCard({ label, value, valueUnit, sub, deltaPct, deltaInverted, accen
         {icon}
         {label}
         {alert && <span style={{ color: 'var(--bad)', display: 'inline-flex', marginLeft: 'auto' }}>{Icon.warn()}</span>}
+        {live && (
+          <span className="live-tag">
+            <span className="live-badge"><span className="live-dot"/>Live</span>
+            <span className="live-chev">{Icon.chevronRight()}</span>
+          </span>
+        )}
       </div>
-      <div className="value">
+      <div className="value" style={tone ? { color: tone } : undefined}>
         {value}
         {valueUnit && <span className="unit">{valueUnit}</span>}
       </div>

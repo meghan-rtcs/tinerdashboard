@@ -369,6 +369,18 @@ html, body {
 .delta.bad { color: var(--bad); background: var(--bad-soft); }
 .delta.flat { color: var(--text-muted); background: #eceae6; }
 
+.stat-card .live-tag { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.stat-card .live-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 9px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase;
+  color: var(--good); background: var(--good-soft);
+  border: 1px solid rgba(47,125,84,0.28); border-radius: 5px; padding: 1.5px 5px 1.5px 4px;
+}
+.stat-card .live-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--good); animation: livePulse 1.8s infinite; }
+.stat-card .live-chev { color: var(--text-muted); display: inline-flex; }
+.stat-card:hover .live-chev { color: var(--text); }
+@keyframes livePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
 .stat-spark {
   margin-top: auto;
   padding-top: 8px;

@@ -283,6 +283,34 @@ function Drawer({ open, kind, filter, data, rows, portfolios, portfolioId, onClo
     );
   }
 
+  if (kind === 'properties_all' || kind === 'units_gained_30' || kind === 'units_lost_30') {
+    const drillRows = filterByPortfolio(
+      kind === 'properties_all' ? rows.allProperties : kind === 'units_gained_30' ? rows.unitsGained30 : rows.unitsLost30
+    );
+    const totalU = drillRows.reduce((s, r) => s + r.units, 0);
+    title = kind === 'properties_all' ? 'Properties & Units' : kind === 'units_gained_30' ? 'Units Gained — last 30 days' : 'Units Lost — last 30 days';
+    sub = `${drillRows.length} ${drillRows.length === 1 ? 'property' : 'properties'} · ${totalU} units` +
+      (kind === 'units_gained_30' ? ' · property Created At in the last 30 days' : kind === 'units_lost_30' ? ' · Management End Date in the last 30 days' : '');
+    body = drillRows.length === 0 ? emptyState('Nothing in this window.') : (
+      <table className="dt-table">
+        <thead>
+          <tr><th>Property</th><th>Address</th><th>Portfolio</th><th className="num">Units</th>{kind !== 'properties_all' && <th>{kind === 'units_gained_30' ? 'Created' : 'Mgmt. ended'}</th>}</tr>
+        </thead>
+        <tbody>
+          {drillRows.map(p => (
+            <tr key={p.id}>
+              <td><strong>{p.property}</strong></td>
+              <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{p.address}</td>
+              <td style={{ fontSize: 12 }}>{portfolioName(p.portfolio)}</td>
+              <td className="num">{p.units}</td>
+              {kind !== 'properties_all' && <td style={{ fontFamily: 'JetBrains Mono, monospace' }}>{p.date}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+
   if (kind === 'nonrev') {
     const drillRows = filterByPortfolio(rows.nonRevProperties);
     title = 'Non-Rev Properties';

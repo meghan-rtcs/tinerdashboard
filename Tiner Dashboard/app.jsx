@@ -352,6 +352,7 @@ function App() {
         ) : (
           <React.Fragment>
             <TopStrip data={data} trend={trend} onDrill={drill}/>
+            <PortfolioKpiRow data={data} onDrill={drill}/>
 
             <div className="grid">
               {/* Priority row 1 */}
