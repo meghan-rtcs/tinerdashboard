@@ -586,6 +586,7 @@ setInterval(() => {
 // this cannot be abused to exfiltrate the password to a stranger — but it is
 // still rate-limited hard: one email per scope per 5 minutes, globally.
 const { sendEmail } = require('./mailer');
+const { mountShowMojo, recordDomSnapshot } = require('./showmojo');
 const FORGOT_COOLDOWN_MS = 5 * 60 * 1000;
 const RESET_TTL_MS = 30 * 60 * 1000;  // reset links live 30 minutes, single use
 
@@ -1535,6 +1536,9 @@ app.get('/api/team/vacancy-first-seen', requireTeam, async (_req, res) => {
   }
 });
 
+// ShowMojo leasing metrics (token stays server-side; behind requireAuth).
+mountShowMojo(app);
+
 app.get('/api/appfolio/:report', async (req, res) => {
   const { report } = req.params;
   if (!ALLOWED_REPORTS.has(report)) {
@@ -1706,6 +1710,11 @@ cron.schedule('0 2 * * *', () => {
 // load of the day pays cold AppFolio calls behind the 2.3s throttle.
 cron.schedule('30 2 * * *', () => {
   warmCacheOnBoot().catch(err => console.error('[warm] daily re-warm failed:', err));
+}, { timezone: 'America/Los_Angeles' });
+
+// ShowMojo median days-on-market snapshot, 15 min after the 2:00 daily snapshot.
+cron.schedule('15 2 * * *', () => {
+  recordDomSnapshot().catch(err => console.error('[showmojo] dom snapshot failed:', err.message));
 }, { timezone: 'America/Los_Angeles' });
 
 async function startServer() {

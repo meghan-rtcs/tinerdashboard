@@ -381,6 +381,9 @@ function App() {
                 <ApplicationsSection/>
               </div>
 
+              {/* Leasing (ShowMojo) — showings, leads, days on market, agents */}
+              <LeasingSections/>
+
               {/* All Properties — master address lookup (ignores portfolio filter) */}
               <div className="span-2">
                 <AddressesSection properties={window.TINER_API.activeProperties(envelope.raw?.properties)}/>

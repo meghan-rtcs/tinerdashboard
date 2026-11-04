@@ -38,6 +38,17 @@ window.TINER_CONFIG = {
     delinquencyLargeBalance: 1000,// over = "large balance"
   },
 
+  // Leasing metrics (ShowMojo). The proxy holds the ShowMojo token; the
+  // browser only ever talks to showmojoBase.
+  leasing: {
+    showmojoBase: '/api/showmojo',
+    rejectedRateTarget: 15,     // rejected rate ring turns red at/above this %
+    noShowRateTarget: 30,       // no-show rate ring turns red at/above this %
+    longestOnMarketCount: 6,    // listings shown in Longest on Market
+    agentLowSharePct: 15,       // agent gets a red dot under this % of upcoming showings
+    teamUrl: 'https://showmojo.com/settings/team',
+  },
+
   // Optional: pin which user is viewing — used for the avatar chip.
   user: { initials: 'MR', name: 'Mary Roe' },
 };
