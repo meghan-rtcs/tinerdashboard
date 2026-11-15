@@ -149,4 +149,4 @@ function mountShowMojo(app, base = '/api/showmojo') {
   app.post(`${base}/dom_history/snapshot`, (req, res) => send(res, recordDomSnapshot));
 }
 
-module.exports = { mountShowMojo, recordDomSnapshot };
+module.exports = { mountShowMojo, recordDomSnapshot, showmojoReport, showmojoListings };
