@@ -298,7 +298,7 @@ function App() {
         display: 'flex', gap: 4, padding: '0 32px',
         background: 'var(--surface)', borderBottom: '1px solid var(--border)',
       }}>
-        {(isAdmin ? [['dashboard', 'Dashboard'], ['team', 'Team Performance']] : [['dashboard', 'Dashboard']]).map(([id, label]) => (
+        {[['dashboard', 'Dashboard'], ['newaccts', 'New Accounts'], ['leads', 'Owner Leads'], ...(isAdmin ? [['team', 'Team Performance']] : [])].map(([id, label]) => (
           <button
             key={id}
             onClick={() => setTab(id)}
@@ -318,6 +318,14 @@ function App() {
       {tab === 'team' ? (
         <main className="main">
           <TeamSection dashboardRaw={lastSyncedAt ? envelope.raw : null}/>
+        </main>
+      ) : tab === 'newaccts' ? (
+        <main className="main">
+          <NewAccountsSection/>
+        </main>
+      ) : tab === 'leads' ? (
+        <main className="main">
+          <OwnerLeadsSection isAdmin={isAdmin}/>
         </main>
       ) : (
       <main className="main">

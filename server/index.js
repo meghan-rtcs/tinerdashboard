@@ -587,6 +587,8 @@ setInterval(() => {
 // still rate-limited hard: one email per scope per 5 minutes, globally.
 const { sendEmail } = require('./mailer');
 const { mountShowMojo, recordDomSnapshot } = require('./showmojo');
+const { mountNewAccounts } = require('./newaccounts');
+const { mountLeadSimple } = require('./leadsimple');
 const FORGOT_COOLDOWN_MS = 5 * 60 * 1000;
 const RESET_TTL_MS = 30 * 60 * 1000;  // reset links live 30 minutes, single use
 
@@ -1538,6 +1540,10 @@ app.get('/api/team/vacancy-first-seen', requireTeam, async (_req, res) => {
 
 // ShowMojo leasing metrics (token stays server-side; behind requireAuth).
 mountShowMojo(app);
+
+// New Accounts (time to market / time to rent) and LeadSimple Owner Leads (read-only). Both behind requireAuth.
+mountNewAccounts(app, { pool, todayInLA });
+mountLeadSimple(app, { requireAdminUser: requireAdminUser, todayInLA });
 
 app.get('/api/appfolio/:report', async (req, res) => {
   const { report } = req.params;
