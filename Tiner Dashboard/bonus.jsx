@@ -811,8 +811,10 @@ function BonusSettings({ cfg, disabled, onChange }) {
 
 /* ── Main tab ────────────────────────────────────────────────────────── */
 
-function YearEndBonus() {
-  const [unlocked, setUnlocked] = useStateB(() => !!sessionStorage.getItem(BONUS_TOKEN_KEY));
+function YearEndBonus({ staff } = {}) {
+  // A staff session is already unlocked. Everyone else still uses the team token.
+  const [unlocked, setUnlocked] = useStateB(() => !!staff || !!sessionStorage.getItem(BONUS_TOKEN_KEY));
+  useEffectB(() => { if (staff) setUnlocked(true); }, [staff]);
   const [year, setYear] = useStateB(() => new Date().getFullYear());
   const [loading, setLoading] = useStateB(false);
   const [error, setError] = useStateB(null);
@@ -833,12 +835,12 @@ function YearEndBonus() {
       setScores(r.scores || {});
       setConfig({ ...DEFAULT_BONUS_CONFIG, ...(r.config || {}) });
     } catch (e) {
-      if (e.unauthorized) { setUnlocked(false); return; }
+      if (e.unauthorized) { if (!staff) setUnlocked(false); return; }
       setError(e.message || String(e));
     } finally {
       setLoading(false);
     }
-  }, [unlocked, year]);
+  }, [unlocked, year, staff]);
 
   useEffectB(() => { load(); }, [load]);
 
@@ -932,7 +934,7 @@ function YearEndBonus() {
     a.click(); URL.revokeObjectURL(url);
   };
 
-  if (!unlocked) return <TeamGate onUnlock={() => setUnlocked(true)}/>;
+  if (!staff && !unlocked) return <TeamGate onUnlock={() => setUnlocked(true)}/>;
 
   return (
     <React.Fragment>
@@ -956,7 +958,7 @@ function YearEndBonus() {
           <button className="toolbar-btn" onClick={() => setShowRubric(true)}>Rubric</button>
           <button className="toolbar-btn" onClick={exportCsv}>Export CSV</button>
           <button className="toolbar-btn" onClick={toggleFinalize}>{finalized ? 'Unlock year' : 'Finalize year'}</button>
-          <button className="toolbar-btn" onClick={() => { sessionStorage.removeItem(BONUS_TOKEN_KEY); setUnlocked(false); }}>Lock</button>
+          <button className="toolbar-btn" onClick={() => { sessionStorage.removeItem(BONUS_TOKEN_KEY); if (!staff) setUnlocked(false); }}>Lock</button>
         </div>
       </div>
 
@@ -1174,11 +1176,12 @@ const SUB_TABS = [
   ['bonus', 'Year-End Bonus',      'Annual discretionary bonus, all staff'],
 ];
 
-function TeamSection({ dashboardRaw }) {
-  const [unlocked, setUnlocked] = useStateB(() => !!sessionStorage.getItem(BONUS_TOKEN_KEY));
+function TeamSection({ dashboardRaw, staff }) {
+  const [unlocked, setUnlocked] = useStateB(() => !!staff || !!sessionStorage.getItem(BONUS_TOKEN_KEY));
   const [sub, setSub] = useStateB('merit');
+  useEffectB(() => { if (staff) setUnlocked(true); }, [staff]);
 
-  if (!unlocked) return <TeamGate onUnlock={() => setUnlocked(true)}/>;
+  if (!staff && !unlocked) return <TeamGate onUnlock={() => setUnlocked(true)}/>;
 
   return (
     <React.Fragment>
@@ -1208,7 +1211,7 @@ function TeamSection({ dashboardRaw }) {
         })}
       </div>
 
-      {sub === 'merit' ? <TeamPerformance dashboardRaw={dashboardRaw}/> : <YearEndBonus/>}
+      {sub === 'merit' ? <TeamPerformance dashboardRaw={dashboardRaw} staff={staff}/> : <YearEndBonus staff={staff}/>}
     </React.Fragment>
   );
 }

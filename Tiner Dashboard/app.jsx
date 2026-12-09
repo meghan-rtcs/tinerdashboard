@@ -185,11 +185,13 @@ function App() {
   // Role gates the Account button and the Team Performance tab (admins only).
   // The server enforces both independently — this is just UI.
   const [role, setRole] = useStateA(null);
+  // staff: true on /api/me means this session already passed every extra lock.
+  const [staff, setStaff] = useStateA(false);
   useEffectA(() => {
     let cancelled = false;
     fetch('/api/me', { credentials: 'include' })
       .then(r => (r.ok ? r.json() : null))
-      .then(b => { if (!cancelled && b) setRole(b.role); })
+      .then(b => { if (!cancelled && b) { setRole(b.role); setStaff(!!b.staff); } })
       .catch(() => {});
     return () => { cancelled = true; };
   }, []);
@@ -317,7 +319,7 @@ function App() {
 
       {tab === 'team' ? (
         <main className="main">
-          <TeamSection dashboardRaw={lastSyncedAt ? envelope.raw : null}/>
+          <TeamSection dashboardRaw={lastSyncedAt ? envelope.raw : null} staff={staff}/>
         </main>
       ) : (
       <main className="main">

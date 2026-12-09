@@ -898,8 +898,10 @@ function QuarterTrend({ snapshots, groupId }) {
 
 /* ── Main tab component ──────────────────────────────────────────────── */
 
-function TeamPerformance({ dashboardRaw }) {
-  const [unlocked, setUnlocked] = useStateT(() => !!getTeamToken());
+function TeamPerformance({ dashboardRaw, staff }) {
+  // A staff session is already unlocked. Everyone else still uses the team token.
+  const [unlocked, setUnlocked] = useStateT(() => !!staff || !!getTeamToken());
+  useEffectT(() => { if (staff) setUnlocked(true); }, [staff]);
   const [groupId, setGroupId] = useStateT('all');
   const [period, setPeriod] = useStateT('q' + currentQuarter().quarter);
   const [drill, setDrill] = useStateT(null);
@@ -944,14 +946,14 @@ function TeamPerformance({ dashboardRaw }) {
           setSnapshots(r.snapshots || []);
         }
       } catch (e) {
-        if (e.unauthorized) { if (!cancelled) setUnlocked(false); return; }
+        if (e.unauthorized) { if (!cancelled && !staff) setUnlocked(false); return; }
         console.warn('[team] snapshot sync failed:', e.message);
       }
     })();
     return () => { cancelled = true; };
-  }, [unlocked, allPayload]);
+  }, [unlocked, allPayload, staff]);
 
-  if (!unlocked) return <TeamGate onUnlock={() => setUnlocked(true)}/>;
+  if (!staff && !unlocked) return <TeamGate onUnlock={() => setUnlocked(true)}/>;
 
   const groupObj = groupId === 'all' ? { label: 'All groups' } : (td?.groups.find(g => g.id === groupId) || { label: '—' });
   const money = (v) => v == null ? '—' : `$${v.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
@@ -1080,7 +1082,7 @@ function TeamPerformance({ dashboardRaw }) {
         </div>
         <div className="toolbar">
           <button className="toolbar-btn" onClick={refresh}>Refresh</button>
-          <button className="toolbar-btn" onClick={() => { sessionStorage.removeItem(TEAM_CFG.tokenKey); setUnlocked(false); }}>Lock</button>
+          <button className="toolbar-btn" onClick={() => { sessionStorage.removeItem(TEAM_CFG.tokenKey); if (!staff) setUnlocked(false); }}>Lock</button>
         </div>
       </div>
 
