@@ -158,6 +158,14 @@ delinquencyLargeBalance: 1000,// over = "large balance"
 
 Change these without touching code.
 
+## Sign-in
+
+Dashboard accounts are per person (email and password). `DASHBOARD_PASSWORD` only seeds the initial view-only account. Team Performance has its own password, seeded once from `TEAM_PERFORMANCE_PASSWORD`. `ADMIN_TOKEN` protects the snapshot run-now endpoint. `SESSION_SECRET` signs session cookies.
+
+Optional RTCS staff sign-in: set `RTCS_STAFF_PASSWORD` in the server environment (never commit it). The sign-in page then shows a Username field. Username `rtcs` plus that password opens a full session — every tab and action, including Team Performance and admin features — without a database user. If `RTCS_STAFF_PASSWORD` is unset or empty, staff sign-in is disabled and the sign-in page stays email and password only.
+
+After deploy, add `RTCS_STAFF_PASSWORD` to `.env` on the server, then `git pull`, `npm install` inside `server/`, and restart the process.
+
 ## Local development
 
 ```bash
