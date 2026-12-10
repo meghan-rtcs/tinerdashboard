@@ -33,6 +33,18 @@ const SESSION_SECRET = process.env.SESSION_SECRET || '';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;  // stay logged in for 30 days
 const AUTH_COOKIE = 'tiner_auth';
 
+// Optional staff sign-in (server/lib/rtcsStaff.js). Username "rtcs" plus
+// RTCS_STAFF_PASSWORD. Unset or empty disables it and leaves email login as
+// it was. The staff cookie uses this same cookie name and SESSION_SECRET as
+// the salt, with a different token, so existing sessions stay valid. Loaded
+// during startServer; a staff session also skips Team Performance and the
+// admin-token gate.
+let rtcsStaff = null;
+function staffApi() {
+  if (!rtcsStaff) throw new Error('RTCS staff module is not loaded');
+  return rtcsStaff;
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function todayInLA() {
@@ -756,6 +768,24 @@ function authShell(title, inner) {
 }
 
 function loginPage(error) {
+  // Username field only when staff login is enabled. No hint text. A blank
+  // username still submits email + password exactly as before.
+  const staffOn = staffApi().staffLoginEnabled();
+  const usernameField = staffOn ? `
+      <label for="u">Username</label>
+      <input id="u" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false"/>
+  ` : '';
+  const usernameScript = staffOn ? `
+  <script>
+    (function () {
+      var u = document.getElementById('u');
+      var email = document.getElementById('email');
+      var btn = document.querySelector('form button[type="submit"]');
+      function sync() { email.required = !String(u.value || '').trim(); }
+      u.addEventListener('input', sync);
+      if (btn) btn.addEventListener('click', sync);
+    })();
+  </script>` : '';
   return authShell('Sign in', `
     <h1>Operations Dashboard</h1>
     <p class="hint">Sign in with your email and password.</p>
@@ -763,8 +793,9 @@ function loginPage(error) {
       ? '<div class="err">Too many attempts. Please wait a minute and try again.</div>'
       : (error ? '<div class="err">Incorrect email or password. Please try again.</div>' : '')}
     <form method="POST" action="/api/login">
-      <label for="email">Email</label>
-      <input id="email" name="email" type="email" autocomplete="username" autofocus required/>
+      ${usernameField}
+      <label for="email"${staffOn ? ' style="margin-top:12px"' : ''}>Email</label>
+      <input id="email" name="email" type="email" autocomplete="${staffOn ? 'email' : 'username'}" autofocus required/>
       <label for="password" style="margin-top:12px">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required/>
       <button type="submit">Sign in</button>
@@ -786,30 +817,62 @@ function loginPage(error) {
         msg.textContent = r.ok ? (b.message || 'Reset link sent — check your inbox.') : (b.error || 'Could not send the email.');
       } catch { msg.textContent = 'Could not send the email.'; }
     });
-  </script>`);
+  </script>
+  ${usernameScript}`);
 }
 
 app.get('/login', (req, res) => {
-  if (verifySessionToken(getCookie(req, AUTH_COOKIE))) return res.redirect('/');
+  const cookie = getCookie(req, AUTH_COOKIE);
+  if (verifySessionToken(cookie) || staffApi().isStaffSession(cookie, SESSION_SECRET)) {
+    return res.redirect('/');
+  }
   res.set('Cache-Control', 'no-store');
   const code = req.query.error === 'locked' ? 'locked' : (req.query.error === '1' ? 'bad' : null);
   res.status(200).type('html').send(loginPage(code));
 });
 
-app.post('/api/login', express.urlencoded({ extended: false }), async (req, res) => {
+function loginWantsJson(req) {
+  return (req.get('content-type') || '').includes('application/json');
+}
+
+app.post('/api/login', express.json(), express.urlencoded({ extended: false }), async (req, res) => {
   if (!SESSION_SECRET) {
     return res.status(503).type('html').send('Login is not configured. Set SESSION_SECRET.');
   }
   const ip = req.ip || 'unknown';
+  const body = req.body || {};
+  const wantsJson = loginWantsJson(req);
+  // Staff username is checked only when RTCS_STAFF_PASSWORD is set. Otherwise
+  // the username is ignored and email + password below is the whole login.
+  // Staff failures use the module's own limit and do not count toward the
+  // email-login lock.
+  const staffResult = staffApi().authenticateStaff(body.username, body.password, SESSION_SECRET, ip);
+  if (staffResult.status === 'limited') {
+    console.warn(`[auth] staff login limited for ${ip}`);
+    if (wantsJson) return res.status(429).json({ error: 'Too many attempts. Try again later.' });
+    return res.redirect('/login?error=locked');
+  }
+  if (staffResult.status === 'reject') {
+    console.warn(`[auth] failed staff login from ${ip}`);
+    if (wantsJson) return res.status(401).json({ error: 'Incorrect password.' });
+    return res.redirect('/login?error=1');
+  }
+  if (staffResult.status === 'ok') {
+    setAuthCookie(res, staffResult.token, Math.floor(SESSION_TTL_MS / 1000));
+    if (wantsJson) return res.json({ ok: true });
+    return res.redirect('/');
+  }
   if (loginLockRemaining(ip) > 0) {
     console.warn(`[auth] login locked for ${ip}`);
+    if (wantsJson) return res.status(429).json({ error: 'Too many attempts. Try again later.' });
     return res.redirect('/login?error=locked');
   }
   try {
-    const user = await getUser(req.body && req.body.email);
-    if (user && verifyPassword(req.body && req.body.password, user.password_hash)) {
+    const user = await getUser(body.email);
+    if (user && verifyPassword(body.password, user.password_hash)) {
       clearLoginFails(ip);
       setAuthCookie(res, makeSessionToken(user.email, user.sess_version), Math.floor(SESSION_TTL_MS / 1000));
+      if (wantsJson) return res.json({ ok: true });
       return res.redirect('/');
     }
   } catch (err) {
@@ -818,6 +881,7 @@ app.post('/api/login', express.urlencoded({ extended: false }), async (req, res)
   }
   recordLoginFail(ip);
   console.warn(`[auth] failed login from ${ip}`);
+  if (wantsJson) return res.status(401).json({ error: 'Incorrect email or password.' });
   return res.redirect('/login?error=1');
 });
 
@@ -830,7 +894,16 @@ async function requireAuth(req, res, next) {
   if (!SESSION_SECRET) {
     return res.status(503).json({ error: 'Auth not configured: set SESSION_SECRET.' });
   }
-  const sess = verifySessionToken(getCookie(req, AUTH_COOKIE));
+  const cookie = getCookie(req, AUTH_COOKIE);
+  // Staff token is not a user session. Checked first so it is never mistaken
+  // for one, and so no database user is required.
+  if (staffApi().isStaffSession(cookie, SESSION_SECRET)) {
+    req.staff = true;
+    req.userEmail = 'rtcs';
+    req.userRole = 'admin';
+    return next();
+  }
+  const sess = verifySessionToken(cookie);
   if (sess) {
     // Revocation check: the token's version must match the user's current
     // sess_version (bumped on every password change/reset).
@@ -863,6 +936,9 @@ function requireAdminUser(req, res, next) {
 
 // ── Account: who am I + change password ──────────────────────────────────
 app.get('/api/me', async (req, res) => {
+  // staff: true is the only addition, and only for a staff session. The
+  // page reads it and skips the Team Performance password prompt.
+  if (req.staff) return res.json({ email: 'rtcs', role: 'admin', staff: true });
   try {
     const user = await getUser(req.userEmail);
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
@@ -1062,6 +1138,9 @@ app.post('/api/change-team-password', requireAdminUser, express.json(), async (r
 });
 
 async function requireTeam(req, res, next) {
+  // Staff is already unlocked. Do not require the team token, and do not
+  // issue one — sign-out must not leave a team unlock behind.
+  if (req.staff) return next();
   if (req.userRole !== 'admin') return res.status(403).json({ error: 'Admin access required.' });
   const tok = verifyTeamToken(req.get('X-Team-Token'));
   // Token must belong to THIS signed-in user and match the current team
@@ -1623,6 +1702,7 @@ app.get('/api/snapshots/status', async (_req, res) => {
 });
 
 function requireAdmin(req, res, next) {
+  if (req.staff) return next();
   if (!ADMIN_TOKEN) {
     return res.status(503).json({ error: 'ADMIN_TOKEN is not configured; admin endpoints disabled.' });
   }
@@ -1734,6 +1814,7 @@ cron.schedule('0 3 * * 1', () => {
 }, { timezone: 'America/Los_Angeles' });
 
 async function startServer() {
+  rtcsStaff = await import('./lib/rtcsStaff.js');
   // API routes must not race the tables they depend on after a deployment restart.
   await Promise.all([
     ensureTeamPerfTable(),
@@ -1742,22 +1823,33 @@ async function startServer() {
     ensureSettingsTable(),
     ensureTallyTable(pool),
   ]);
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Tiner Dashboard server listening on http://0.0.0.0:${PORT}`);
-    console.log(`AppFolio subdomain: ${APPFOLIO_SUBDOMAIN || '(not set)'}`);
-    console.log(`Daily snapshot scheduled for 02:00 America/Los_Angeles`);
-    // Kick off cache warm-up in the background; don't block boot.
-    setTimeout(() => warmCacheOnBoot().catch(err => console.warn('[warm] failed:', err)), 1000);
-    // Also ensure we have a snapshot for today so trend charts have at least
-    // one real data point. Skipped if today is already captured.
-    setTimeout(() => ensureTodaySnapshot().catch(err => console.warn('[snapshot] today failed:', err)), 90 * 1000);
-  });
+  // Production always listens. Skip the bind only when the test runner sets
+  // NODE_ENV=test, or when an embed sets DASHBOARD_NO_LISTEN=1 and binds the
+  // exported app itself. The warm and snapshot timers stay inside the listen
+  // callback, so they do not run in that case either.
+  if (process.env.NODE_ENV !== 'test' && process.env.DASHBOARD_NO_LISTEN !== '1') {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`Tiner Dashboard server listening on http://0.0.0.0:${PORT}`);
+      console.log(`AppFolio subdomain: ${APPFOLIO_SUBDOMAIN || '(not set)'}`);
+      console.log(`Daily snapshot scheduled for 02:00 America/Los_Angeles`);
+      // Kick off cache warm-up in the background; don't block boot.
+      setTimeout(() => warmCacheOnBoot().catch(err => console.warn('[warm] failed:', err)), 1000);
+      // Also ensure we have a snapshot for today so trend charts have at least
+      // one real data point. Skipped if today is already captured.
+      setTimeout(() => ensureTodaySnapshot().catch(err => console.warn('[snapshot] today failed:', err)), 90 * 1000);
+    });
+  }
 }
 
-startServer().catch(err => {
+const ready = startServer().catch(err => {
   console.error('[startup] failed:', err);
-  process.exit(1);
+  if (process.env.NODE_ENV !== 'test' && process.env.DASHBOARD_NO_LISTEN !== '1') {
+    process.exit(1);
+  }
+  throw err;
 });
+
+module.exports = { app, ready };
 
 async function ensureTodaySnapshot() {
   const today = todayInLA();  // match the cron's timezone
