@@ -587,6 +587,7 @@ setInterval(() => {
 // still rate-limited hard: one email per scope per 5 minutes, globally.
 const { sendEmail } = require('./mailer');
 const { mountShowMojo, recordDomSnapshot } = require('./showmojo');
+const { mountTally, ensureTallyTable, runLastFullWeek } = require('./tally');
 const { mountNewAccounts } = require('./newaccounts');
 const { mountLeadSimple } = require('./leadsimple');
 const FORGOT_COOLDOWN_MS = 5 * 60 * 1000;
@@ -1541,9 +1542,12 @@ app.get('/api/team/vacancy-first-seen', requireTeam, async (_req, res) => {
 // ShowMojo leasing metrics (token stays server-side; behind requireAuth).
 mountShowMojo(app);
 
+// Weekly owner tally (behind requireAuth; POST /api/tally/run is session-admin only).
+mountTally(app, { pool, requireAdminUser, todayInLA });
+
 // New Accounts (time to market / time to rent) and LeadSimple Owner Leads (read-only). Both behind requireAuth.
 mountNewAccounts(app, { pool, todayInLA });
-mountLeadSimple(app, { requireAdminUser: requireAdminUser, todayInLA });
+mountLeadSimple(app, { requireAdminUser, todayInLA });
 
 app.get('/api/appfolio/:report', async (req, res) => {
   const { report } = req.params;
@@ -1723,6 +1727,12 @@ cron.schedule('15 2 * * *', () => {
   recordDomSnapshot().catch(err => console.error('[showmojo] dom snapshot failed:', err.message));
 }, { timezone: 'America/Los_Angeles' });
 
+// Weekly owner tally: Mondays 03:00 PT, an hour after the 02:00 daily snapshot (it reads applications and
+// vacancy from that snapshot). Freezes the just-ended Mon–Sun week's DOM / market status.
+cron.schedule('0 3 * * 1', () => {
+  runLastFullWeek(pool, { todayLA: todayInLA() }).catch(err => console.error('[tally] weekly run failed:', err.message));
+}, { timezone: 'America/Los_Angeles' });
+
 async function startServer() {
   // API routes must not race the tables they depend on after a deployment restart.
   await Promise.all([
@@ -1730,6 +1740,7 @@ async function startServer() {
     ensureForgotTable(),
     ensureUsersTable(),
     ensureSettingsTable(),
+    ensureTallyTable(pool),
   ]);
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Tiner Dashboard server listening on http://0.0.0.0:${PORT}`);

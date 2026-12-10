@@ -69,26 +69,57 @@ const dealPipeline = (d) => idOf(d.pipeline_id ?? d.pipeline);
 const dealCreated = (d) => d.created_at ?? d.created ?? d.inserted_at ?? null;
 const dealAssignee = (d, field) => idOf(d[field]);
 
-/** Pure. */
-function tally(deals, cfg, { since, before }) {
+const laFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' });
+const laDate = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? null : laFmt.format(new Date(t)); };
+const addDays = (str, n) => { const d = new Date(`${str}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const mondayOf = (str) => addDays(str, -((new Date(`${str}T00:00:00Z`).getUTCDay() + 6) % 7));
+const TREND_WEEKS = 12;
+
+/** Pure. The deals that count as leads (right pipeline, optional assignee filter), each tagged converted / lost / open. */
+function classify(deals, cfg) {
   const conv = new Set((cfg.converted_stage_ids || []).map(String));
   const lost = new Set((cfg.lost_stage_ids || []).map(String));
-  const inRange = (t) => { const ms = Date.parse(t); return !Number.isNaN(ms) && ms >= Date.parse(`${since}T00:00:00-08:00`) && ms < Date.parse(`${before}T00:00:00-08:00`); };
-  const mine = deals.filter((d) => String(dealPipeline(d)) === String(cfg.pipeline_id)
-    && inRange(dealCreated(d))
-    && (!cfg.assignee_field || !cfg.assignee_ids?.length || cfg.assignee_ids.map(String).includes(String(dealAssignee(d, cfg.assignee_field)))));
-  let converted = 0, lostN = 0, open = 0; const byStage = {};
-  for (const d of mine) {
-    const s = String(dealStage(d)); byStage[s] = (byStage[s] || 0) + 1;
-    if (conv.has(s)) converted++; else if (lost.has(s)) lostN++; else open++;
+  const ids = (cfg.assignee_ids || []).map(String);
+  const out = [];
+  for (const d of deals) {
+    if (String(dealPipeline(d)) !== String(cfg.pipeline_id)) continue;
+    if (cfg.assignee_field && ids.length && !ids.includes(String(dealAssignee(d, cfg.assignee_field)))) continue;
+    const date = laDate(dealCreated(d));
+    if (!date) continue;
+    const st = String(dealStage(d));
+    out.push({ id: d.id, name: d.name || '(unnamed)', date, week: mondayOf(date), bucket: conv.has(st) ? 'converted' : lost.has(st) ? 'lost' : 'open',
+      stage: d.stage && d.stage.name || null, stage_status: d.stage && d.stage.status || null, assignee: d.assignee && d.assignee.name || null, link: d.link || null, stage_id: st });
   }
-  const received = mine.length;
-  return { received, converted, lost: lostN, open, not_converted: lostN, conversion_rate: received ? converted / received : null,
-    decided_conversion_rate: converted + lostN ? converted / (converted + lostN) : null, by_stage: byStage };
+  return out;
 }
 
-const dealCache = new Map();
+/** Pure. Period counts (since inclusive, before exclusive, Pacific dates) for the stat cards. */
+function tally(leads, { since, before }) {
+  const mine = leads.filter((l) => l.date >= since && l.date < before);
+  const n = (b) => mine.filter((l) => l.bucket === b).length;
+  const converted = n('converted'), lost = n('lost'), open = n('open'), received = mine.length;
+  return { received, converted, lost, open, not_converted: lost, conversion_rate: received ? converted / received : null,
+    decided_conversion_rate: converted + lost ? converted / (converted + lost) : null };
+}
+
+/** Pure. One row per Monday-start week (Pacific), oldest first, ending with the week containing todayLA.
+ *  Cohort view: a lead is counted in the week it was created, with its CURRENT outcome, so recent weeks are immature. */
+function trend(leads, todayLA, weeks = TREND_WEEKS) {
+  const cur = mondayOf(todayLA);
+  const rows = [];
+  for (let i = weeks - 1; i >= 0; i--) {
+    const w = addDays(cur, -7 * i);
+    const mine = leads.filter((l) => l.week === w);
+    const c = (b) => mine.filter((l) => l.bucket === b).length;
+    const received = mine.length;
+    rows.push({ week_start: w, received, converted: c('converted'), lost: c('lost'), open: c('open'), rate: received ? c('converted') / received : null, current_week: i === 0 });
+  }
+  return rows;
+}
+
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
+
+const dealCache = new Map();
 
 function mountLeadSimple(app, { requireAdminUser, todayInLA }) {
   const express = require('express');
@@ -127,20 +158,24 @@ function mountLeadSimple(app, { requireAdminUser, todayInLA }) {
       const since = isDate(req.query.since) ? String(req.query.since) : (() => { const x = new Date(`${end}T00:00:00Z`); x.setUTCDate(x.getUTCDate() - 30); return x.toISOString().slice(0, 10); })();
       const cfg = await readConfig();
       if (!cfg || !cfg.pipeline_id) return res.json({ configured: false, message: 'Owner Leads is not configured: choose the pipeline and which stages mean converted / lost.' });
-      const key = `${cfg.pipeline_id}|${since}`;
+      // One fetch covers the selected period AND the 12-week trend; deals come newest first so paging stops at the window start.
+      const fetchSince = [since, addDays(mondayOf(today), -7 * (TREND_WEEKS - 1))].sort()[0];
+      const key = `${cfg.pipeline_id}|${fetchSince}`;
       let hit = dealCache.get(key);
       if (!hit || Date.now() - hit.at > 15 * 60 * 1000) {
-        const sinceMs = Date.parse(`${since}T00:00:00-08:00`);
+        const sinceMs = Date.parse(`${fetchSince}T00:00:00-08:00`);
         const got = await lsAll('/deals', { pipeline_id: cfg.pipeline_id }, (rows) => Date.parse(dealCreated(rows[rows.length - 1])) < sinceMs);
         hit = { at: Date.now(), ...got }; dealCache.set(key, hit);
       }
-      const { rows, truncated } = hit;
-      res.json({ configured: true, since, before: end, config: cfg, truncated, deals_fetched: rows.length, ...tally(rows, cfg, { since, before: end }),
+      const leads = classify(hit.rows, cfg).filter((l) => l.date >= fetchSince);
+      res.json({ configured: true, since, before: end, config: cfg, truncated: hit.truncated, deals_fetched: hit.rows.length, fetched_at: new Date(hit.at).toISOString(),
+        ...tally(leads, { since, before: end }), trend: trend(leads, today), leads,
         definitions: { lead: 'Deal in the configured pipeline created in the period' + (cfg.assignee_ids?.length ? ` and assigned (field "${cfg.assignee_field}") to ${cfg.assignee_label || cfg.assignee_ids.join(', ')}` : ' (no assignee filter)'),
           converted: 'Lead whose current stage is in converted_stage_ids', not_converted: 'Lead whose current stage is in lost_stage_ids (open leads are counted separately)',
-          conversion_rate: 'converted / received; decided_conversion_rate = converted / (converted + lost)' } });
+          conversion_rate: 'converted / received; decided_conversion_rate = converted / (converted + lost)',
+          trend: 'Weeks run Monday–Sunday (Pacific). A lead counts in the week it was created, with its current outcome, so recent weeks are still maturing.' } });
     } catch (e) { fail(res, e); }
   });
 }
 
-module.exports = { mountLeadSimple, tally };
+module.exports = { mountLeadSimple, classify, tally, trend };

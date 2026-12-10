@@ -44,10 +44,10 @@ function authHeader() {
   return `Token ${token}`;
 }
 
-async function showmojoReport(report, params = {}) {
+async function showmojoReport(report, params = {}, opts = {}) {
   if (!ALLOWED_REPORTS.has(report)) throw Object.assign(new Error(`Unknown report "${report}"`), { status: 400 });
   const key = `report:${report}:${JSON.stringify(params)}`;
-  const hit = cache.get(key);
+  const hit = opts.noCache ? null : cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.body;
 
   const body = new URLSearchParams();
@@ -67,15 +67,15 @@ async function showmojoReport(report, params = {}) {
   }
   if (json?.response?.status === 'error') throw Object.assign(new Error(json.response.errors || 'ShowMojo error'), { status: 400 });
   const rows = Array.isArray(json?.response?.data) ? json.response.data : (Array.isArray(json) ? json : []);
-  cache.set(key, { at: Date.now(), body: rows });
+  if (!opts.noCache) cache.set(key, { at: Date.now(), body: rows });
   return rows;
 }
 
-async function showmojoListings(query = {}) {
+async function showmojoListings(query = {}, opts = {}) {
   const qs = new URLSearchParams();
   for (const k of ['status', 'updated_since', 'fields', 'page', 'per_page']) if (query[k]) qs.set(k, String(query[k]));
   const key = `listings:${qs.toString()}`;
-  const hit = cache.get(key);
+  const hit = opts.noCache ? null : cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.body;
 
   const r = await fetch(`${SHOWMOJO_BASE}/listings${qs.toString() ? '?' + qs : ''}`, {
@@ -84,7 +84,7 @@ async function showmojoListings(query = {}) {
   const json = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(json?.response?.errors || `ShowMojo listings → ${r.status}`), { status: r.status });
   const rows = Array.isArray(json) ? json : (Array.isArray(json.data) ? json.data : []);
-  cache.set(key, { at: Date.now(), body: rows });
+  if (!opts.noCache) cache.set(key, { at: Date.now(), body: rows });
   return rows;
 }
 

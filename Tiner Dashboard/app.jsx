@@ -298,7 +298,7 @@ function App() {
         display: 'flex', gap: 4, padding: '0 32px',
         background: 'var(--surface)', borderBottom: '1px solid var(--border)',
       }}>
-        {[['dashboard', 'Dashboard'], ['newaccts', 'New Accounts'], ['leads', 'Owner Leads'], ...(isAdmin ? [['team', 'Team Performance']] : [])].map(([id, label]) => (
+        {[['dashboard', 'Dashboard'], ['tally', 'Owner Tally'], ['newaccts', 'New Accounts'], ['leads', 'Owner Leads'], ...(isAdmin ? [['team', 'Team Performance']] : [])].map(([id, label]) => (
           <button
             key={id}
             onClick={() => setTab(id)}
@@ -326,6 +326,10 @@ function App() {
       ) : tab === 'leads' ? (
         <main className="main">
           <OwnerLeadsSection isAdmin={isAdmin}/>
+        </main>
+      ) : tab === 'tally' ? (
+        <main className="main">
+          <TallySection/>
         </main>
       ) : (
       <main className="main">

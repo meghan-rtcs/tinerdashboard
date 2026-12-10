@@ -599,6 +599,12 @@ function transformRenewalPct(tenantDirRaw, offerRaw, range) {
   };
 }
 
+// Lease rows can carry the unit under different keys depending on the report
+// version; fall back through the known ones, then the property.
+const leaseUnitLabel = (r) =>
+  r.unit || r.unit_name || r.unit_address || r.unit_street_address ||
+  r.property_address || r.property_name || r.property || '—';
+
 function transformRenewalsExpiringRows(raw, propertyPortfolioIdx) {
   // KPI says "expiring next 30 days" — drill rows must match.
   const today = new Date();
@@ -612,7 +618,7 @@ function transformRenewalsExpiringRows(raw, propertyPortfolioIdx) {
     .map((r, i) => ({
       id: r.occupancy_id || i,
       tenant: r.tenant_name || '—',
-      unit: r.unit || '—',
+      unit: leaseUnitLabel(r),
       portfolio: propertyPortfolioIdx?.get(r.property_id) || 'ungrouped',
       lease_to: r.lease_expires || '—',
       move_out: r.move_out || null,
@@ -628,7 +634,7 @@ function transformRenewalsNoticeRows(raw, propertyPortfolioIdx) {
     .map((r, i) => ({
       id: r.occupancy_id || i,
       tenant: r.tenant_name || '—',
-      unit: r.unit || '—',
+      unit: leaseUnitLabel(r),
       portfolio: propertyPortfolioIdx?.get(r.property_id) || 'ungrouped',
       lease_to: r.lease_expires || '—',
       move_out: r.move_out,

@@ -1572,6 +1572,39 @@ html, body {
 .lsg-agent-count { font-size: 13px; color: var(--text-muted); }
 .lsg-agent-pct { font-size: 12px; font-weight: 600; color: var(--text-muted); font-family: 'JetBrains Mono', monospace; min-width: 36px; text-align: right; }
 
+/* ================ Owner Tally ================ */
+.otl-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.otl-stats .appn-stat-value { font-size: 26px; }
+.otl-banner {
+  border: 1px solid var(--bad-soft);
+  background: rgba(156,29,34,0.04);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.otl-banner ul { margin: 6px 0 0 18px; padding: 0; color: var(--text-muted); }
+.otl-partial {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--tiner-red);
+  background: var(--tiner-red-50);
+  border: 1px solid var(--tiner-red-soft);
+  cursor: help;
+}
+
 /* ================ New Accounts / Owner Leads ================ */
 .nal-stats {
   display: grid;
@@ -1603,3 +1636,6 @@ html, body {
   border: 1px solid var(--tiner-red-soft);
   cursor: help;
 }
+.nal-click { cursor: pointer; transition: box-shadow .12s, background .12s; }
+.nal-click:hover { box-shadow: 0 0 0 1px var(--tiner-red-soft), 0 2px 8px rgba(0,0,0,0.06); }
+tr.nal-click:hover { background: var(--surface-2, rgba(0,0,0,0.03)); box-shadow: none; }
