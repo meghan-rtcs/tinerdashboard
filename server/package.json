@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "node --test newaccounts.test.js && node ../scripts/rtcs-staff-test.mjs"
+    "test": "node --test newaccounts.test.js showmojoMatch.test.js tally.test.js && node ../scripts/rtcs-staff-test.mjs"
   },
   "keywords": [],
   "author": "",

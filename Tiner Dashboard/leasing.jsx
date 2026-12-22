@@ -211,12 +211,14 @@ function useShowMojo() {
       const back = new Date(now.getTime() - LSG_DAYS * LSG_DAY_MS);
       const fwd = new Date(now.getTime() + LSG_DAYS * LSG_DAY_MS);
 
-      const [pastRows, futureRows, listingRows, photosRes, histRes] = await Promise.all([
+      const [pastRows, futureRows, listingRows, photosRes, histRes, exclRes] = await Promise.all([
         lsgFetch('reports/detailed_prospect_data', { start_date: lsgIso(back), end_date: lsgIso(now) }, { signal }),
         lsgFetch('reports/detailed_prospect_data', { start_date: lsgIso(now), end_date: lsgIso(fwd) }, { signal }).catch(() => []),
         lsgFetch('reports/detailed_listing_data', {}, { signal }),
         lsgFetch('listings', { status: 'STATUS_ACTIVE' }, { signal }).catch(() => null),
         lsgFetch('dom_history', { days: LSG_DAYS }, { signal }).catch(() => null),
+        fetch(`${lsgCfg().base}/exclusions`, { headers: { Accept: 'application/json' }, credentials: 'include', signal })
+          .then((r) => r.json()).catch(() => ({ exclusions: [] })),
       ]);
 
       const seen = new Set();
@@ -249,7 +251,8 @@ function useShowMojo() {
                  .sort((a, b) => a.date - b.date)
         : [];
 
-      setState({ loading: false, error: null, data: { prospects, listings, history }, at: new Date() });
+      const exclusions = Array.isArray(exclRes?.exclusions) ? exclRes.exclusions : [];
+      setState({ loading: false, error: null, data: { prospects, listings, history, exclusions }, at: new Date() });
     } catch (err) {
       if (err && err.name === 'AbortError') return;
       setState({ loading: false, error: err.message || String(err), data: null, at: null });
@@ -551,6 +554,34 @@ function AgentsLeastShowingsCard({ sm, a }) {
 
 /* ── Block mounted in app.jsx ──────────────────────────────────────── */
 
+function LeasingExclusionsCard({ exclusions }) {
+  const rows = exclusions || [];
+  if (!rows.length) return null;
+  const count = rows.reduce((s, r) => s + (r.count || 0), 0);
+  return (
+    <SectionCard title="Excluded" accent={C.neutral} action={<span className="lsg-window">{count}</span>}>
+      <div style={{ overflowX: 'auto' }}>
+        <table className="dt-table">
+          <thead>
+            <tr><th>Property</th><th>Address</th><th>Status</th><th>Offboarded</th><th>Count</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={String(r.property_id || r.address)}>
+                <td>{r.property || '—'}</td>
+                <td>{r.address || '—'}</td>
+                <td>{r.status || '—'}</td>
+                <td>{r.offboarded || '—'}</td>
+                <td>{r.count || 0}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </SectionCard>
+  );
+}
+
 function LeasingSections() {
   const sm = useShowMojo();
   const cfg = lsgCfg();
@@ -573,6 +604,9 @@ function LeasingSections() {
       <MedianDomCard sm={sm} m={market}/>
       <div className="span-2"><LongestOnMarketCard sm={sm} m={market}/></div>
       <div className="span-2"><AgentsLeastShowingsCard sm={sm} a={agents}/></div>
+      {sm.data && sm.data.exclusions && sm.data.exclusions.length ? (
+        <div className="span-2"><LeasingExclusionsCard exclusions={sm.data.exclusions}/></div>
+      ) : null}
     </React.Fragment>
   );
 }
