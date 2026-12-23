@@ -19,6 +19,8 @@
 
 const crypto = require('node:crypto');
 const sm = require('./showmojo');
+const { buildPropertyIndex, matchShowMojoRow, isOffboardedProperty, buildExclusionsList } = require('./showmojoMatch');
+const { loadPropertyDirectories } = require('./propertyIndex');
 
 /* ── Policy constants (each one is justified in the feasibility/build report) ── */
 const APPS_RELIABLE_FROM = '2026-06-29';   // AppFolio-only applications era (business left Aptly Jul 2026; weekly volume jumps here)
@@ -196,6 +198,46 @@ function appsWeekKnown(weekStart, snapshotDates) {
   return { known: true };
 }
 
+function isHiddenPropertyId(propertyId, ctx) {
+  if (propertyId == null || !ctx || !ctx.matchIndex) return false;
+  return ctx.matchIndex.hiddenById.has(String(propertyId));
+}
+
+function offboardedListingMatch(uid, label, ctx) {
+  if (!ctx || !ctx.matchIndex) return null;
+  const l = (ctx.listings && ctx.listings.get(uid)) || {};
+  const match = matchShowMojoRow({
+    listing_uid: uid, uid, external_id: l.external_id || null,
+    address: l.address || label || null, unit: l.unit || null,
+  }, ctx.matchIndex);
+  return match.status === 'offboarded' ? match : null;
+}
+
+function noteExclusion(ctx, uid, label, match) {
+  if (!ctx) return;
+  if (!ctx.exclusions) ctx.exclusions = [];
+  const l = (uid && ctx.listings && ctx.listings.get(uid)) || {};
+  const p = (match && match.property) || {};
+  ctx.exclusions.push({
+    listing_uid: uid || null,
+    external_id: l.external_id || null,
+    property_id: p.property_id || null,
+    property: p.property_name || l.address || label || '—',
+    address: p.address || l.address || label || '—',
+    status: p.visibility || 'Hidden',
+    offboarded: p.management_end_date || null,
+    via: match && match.via,
+  });
+}
+
+function storedRowOffboarded(r, ctx) {
+  if (!ctx || !ctx.matchIndex) return false;
+  if (isHiddenPropertyId(r.property_id, ctx)) return true;
+  const ext = r.matched && r.rentable_uid && !String(r.rentable_uid).startsWith('UNMATCHED:') ? r.rentable_uid : null;
+  const match = matchShowMojoRow({ listing_uid: r.listing_uid, external_id: ext, address: r.address }, ctx.matchIndex);
+  return match.status === 'offboarded';
+}
+
 /* ── Row assembly (pure) ──────────────────────────────────────────────── */
 /**
  * ctx: { listings: Map(uid->{external_id,address,unit}), unitByRentable: Map, unitById: Map, propById: Map,
@@ -207,7 +249,7 @@ function assembleWeek(weekStart, ctx, wk, nowMs) {
   const rows = new Map();
   const ownerOf = (propId) => {
     const p = ctx.propById.get(propId);
-    return p ? { owner_id: p.owner_id, owner_name: p.owner_name, property_name: p.property_name } : { owner_id: null, owner_name: null, property_name: null };
+    return p ? { owner_id: p.owner_id, owner_name: p.owner_name, property_name: p.property_name, visibility: p.visibility, management_end_date: p.management_end_date } : { owner_id: null, owner_name: null, property_name: null };
   };
   const ensureUnit = (rentableUid, init) => {
     if (!rows.has(rentableUid)) rows.set(rentableUid, { week_start: weekStart, rentable_uid: rentableUid, matched: true, listing_uid: null, unit_id: null, property_id: null, address: null,
@@ -224,13 +266,19 @@ function assembleWeek(weekStart, ctx, wk, nowMs) {
   };
 
   for (const [uid, c] of wk.sm.byListing) {
+    const skipped = offboardedListingMatch(uid, c.label, ctx);
+    if (skipped) { noteExclusion(ctx, uid, c.label, skipped); continue; }
     const { key, init } = keyForListing(uid, c.label);
     const r = ensureUnit(key, init);
     r.inquiry_hashes = [...c.inquiryKeys];
     r.inquiries = c.inquiryKeys.size;
     r.showings_scheduled = c.scheduled; r.showings_held = c.held; r.showings_no_show = c.noShow; r.showings_cancelled = c.cancelled;
   }
-  if (wk.onMarketUids) for (const uid of wk.onMarketUids) { const { key, init } = keyForListing(uid, null); ensureUnit(key, init); }
+  if (wk.onMarketUids) for (const uid of wk.onMarketUids) {
+    const skipped = offboardedListingMatch(uid, null, ctx);
+    if (skipped) { noteExclusion(ctx, uid, null, skipped); continue; }
+    const { key, init } = keyForListing(uid, null); ensureUnit(key, init);
+  }
 
   // Applications (cohort = received in this week)
   const known = appsWeekKnown(weekStart, ctx.snapshotDates);
@@ -238,7 +286,9 @@ function assembleWeek(weekStart, ctx, wk, nowMs) {
     const mine = ctx.apps.filter((a) => a.recDate >= weekStart && a.recDate <= weekEnd(weekStart));
     const perUnit = new Map();
     for (const a of mine) {
+      if (isHiddenPropertyId(a.prop, ctx)) continue;
       const u = ctx.unitById.get(a.unit);
+      if (u && isHiddenPropertyId(u.property_id, ctx)) continue;
       const key = u ? u.rentable_uid : `UNMATCHED:AF:${a.unit}`;
       if (!perUnit.has(key)) perUnit.set(key, { unit: a.unit, prop: a.prop, n: { received: 0, approved: 0, cancelled: 0, declined: 0, pending: 0, conflicts: 0 } });
       const e = perUnit.get(key);
@@ -255,6 +305,11 @@ function assembleWeek(weekStart, ctx, wk, nowMs) {
     const unit = r.unit_id != null ? ctx.unitById.get(r.unit_id) : null;
     const prop = ownerOf(r.property_id != null ? r.property_id : unit && unit.property_id);
     r.owner_id = prop.owner_id; r.owner_name = prop.owner_name; r.property_name = prop.property_name;
+    if (isHiddenPropertyId(r.property_id, ctx) || (prop && isOffboardedProperty(prop, ctx.today))) {
+      rows.delete(r.rentable_uid);
+      noteExclusion(ctx, r.listing_uid, r.address, { property: { property_id: r.property_id, property_name: r.property_name, address: r.address, visibility: prop.visibility, management_end_date: prop.management_end_date } });
+      continue;
+    }
     if (r.matched && !prop.owner_id) { r.matched = false; r.reasons.add('owner_not_found'); }
     // applications
     if (known.known) { if (r.apps_received == null) { r.apps_received = 0; r.apps_approved = 0; r.apps_cancelled = 0; r.apps_declined = 0; r.apps_pending = 0; r.apps_status_conflicts = 0; } r.apps_as_of = ctx.appsAsOf; }
@@ -303,6 +358,9 @@ async function loadSharedContext(pool, { listings } = {}) {
   const latest = async (report) => (await q('SELECT max(snapshot_date)::text d FROM daily_snapshots WHERE report = $1', [report]))[0].d;
 
   const ls = listings || (await fetchAllListings());
+  let matchIndex = null;
+  try { matchIndex = buildPropertyIndex({ ...(await loadPropertyDirectories(pool)), today: laDate(Date.now()) }); }
+  catch (e) { console.warn('[tally] hidden property index unavailable:', e.message); }
   const listingsMap = new Map(ls.map((l) => [l.uid, l]));
 
   // Units and owners come from the UNION of all daily snapshots, newest snapshot winning, so units that were
@@ -316,13 +374,39 @@ async function loadSharedContext(pool, { listings } = {}) {
   for (const u of unitRows) { if (u.rentable_uid) unitByRentable.set(u.rentable_uid, u); unitById.set(u.unit_id, u); }
 
   const pdDate = await latest('property_directory');
-  const propRows = await q(`SELECT DISTINCT ON (e->>'property_id') (e->>'property_id')::int AS property_id, e->>'owners' AS owner_name, e->>'owner_i_ds' AS owner_ids, e->>'property_name' AS property_name
+  const propRows = await q(`SELECT DISTINCT ON (e->>'property_id') (e->>'property_id')::int AS property_id, e->>'owners' AS owner_name, e->>'owner_i_ds' AS owner_ids, e->>'property_name' AS property_name,
+        e->>'visibility' AS visibility, e->>'management_end_date' AS management_end_date, e->>'property_address' AS property_address
       FROM daily_snapshots s, jsonb_array_elements(s.data->'results') e WHERE s.report = 'property_directory'
       ORDER BY e->>'property_id', s.snapshot_date DESC`);
   const propById = new Map();
   for (const p of propRows) {
     const ids = String(p.owner_ids || '').split(',').map((x) => x.trim()).filter(Boolean).sort().join(',');
-    propById.set(p.property_id, { owner_id: ids || null, owner_name: p.owner_name || null, property_name: p.property_name });
+    propById.set(p.property_id, { owner_id: ids || null, owner_name: p.owner_name || null, property_name: p.property_name,
+      visibility: p.visibility || null, management_end_date: p.management_end_date || null, property_address: p.property_address || null });
+  }
+  if (matchIndex) {
+    for (const p of matchIndex.hidden) {
+      if (!propById.has(p.property_id)) propById.set(p.property_id, { owner_id: null, owner_name: p.owners || null, property_name: p.property_name,
+        visibility: p.visibility || 'Hidden', management_end_date: p.management_end_date || null, property_address: p.address || null });
+    }
+    for (const [id, p] of propById) {
+      if (!isOffboardedProperty(p)) continue;
+      const rec = matchIndex.hiddenById.get(String(id)) || {
+        property_id: id, property_name: p.property_name, address: p.property_address || null,
+        owners: p.owner_name || null, visibility: p.visibility || 'Hidden',
+        management_end_date: p.management_end_date ? String(p.management_end_date).slice(0, 10) : null, status: 'offboarded',
+      };
+      matchIndex.hiddenById.set(String(id), rec);
+      matchIndex.activeById.delete(String(id));
+    }
+    for (const u of unitById.values()) {
+      if (!matchIndex.hiddenById.has(String(u.property_id))) continue;
+      const rec = matchIndex.hiddenById.get(String(u.property_id));
+      if (u.rentable_uid) {
+        matchIndex.uidHidden.set(String(u.rentable_uid), rec);
+        matchIndex.uidActive.delete(String(u.rentable_uid));
+      }
+    }
   }
 
   // Applicants: latest state per rental_application_id across ALL snapshots, read one snapshot at a time.
@@ -336,7 +420,8 @@ async function loadSharedContext(pool, { listings } = {}) {
   }
   const built = buildApplications(applicants);
   return { listings: listingsMap, unitByRentable, unitById, propById, apps: built.apps, appStats: built.stats, snapshotDates: snapDates,
-    appsAsOf: snapDates[snapDates.length - 1] || null, sources: { unit_directory: udDate, property_directory: pdDate } };
+    appsAsOf: snapDates[snapDates.length - 1] || null, sources: { unit_directory: udDate, property_directory: pdDate },
+    matchIndex, today: laDate(Date.now()), exclusions: [] };
 }
 
 async function loadVacancy(pool, weekStart) {
@@ -360,7 +445,14 @@ async function loadDom() {
     dom.set(r.listing_uid, { dom: Number.isFinite(n) ? n : null, market_status: r.market_status || null });
     if (/^on market$/i.test(String(r.market_status || ''))) onMarket.push(r.listing_uid);
   }
-  return { dom, onMarket };
+  return { dom, onMarket, rows };
+}
+
+async function loadDomFiltered(ctx) {
+  const loaded = await loadDom();
+  if (!ctx || !ctx.matchIndex) return loaded;
+  const onMarket = loaded.onMarket.filter((uid) => !offboardedListingMatch(uid, null, ctx));
+  return { dom: loaded.dom, onMarket };
 }
 
 async function fetchShowMojoWeek(weekStart) {
@@ -472,7 +564,7 @@ async function runWeeks(pool, weeks, { freezeWeek = null, dryRun = false, keepRo
     await ensureTallyTable(pool);
     const ctx = await loadSharedContext(pool);
     log(`[tally] context: ${ctx.listings.size} ShowMojo listings, ${ctx.unitByRentable.size} units, ${ctx.apps.length} applications (${ctx.appStats.applicants} applicants), apps as of ${ctx.appsAsOf}`);
-    const domCtx = freezeWeek && weeks.includes(freezeWeek) ? await loadDom() : null;
+    const domCtx = freezeWeek && weeks.includes(freezeWeek) ? await loadDomFiltered(ctx) : null;
     const results = [];
     for (const w of weeks) {
       const freeze = w === freezeWeek;
@@ -577,20 +669,55 @@ async function getWeek(pool, weekStart, ownerId) {
   let sql = 'SELECT * FROM owner_tally_weekly WHERE week_start = $1';
   if (ownerId) { params.push(ownerId); sql += ' AND (owner_id = $2 OR owner_id IS NULL)'; }   // unmatched rows have no owner; shown for context
   const rows = (await pool.query(sql + ' ORDER BY property_name NULLS LAST, address', params)).rows;
-  const g = groupWeek(rows);
-  const reasons = [...new Set(rows.flatMap((r) => r.partial_reasons || []))].sort();
+  const ctx = await loadReadContext(pool);
+  const kept = [];
+  const excluded = [];
+  for (const r of rows) {
+    if (storedRowOffboarded(r, ctx)) {
+      excluded.push({
+        listing_uid: r.listing_uid, external_id: r.matched ? r.rentable_uid : null, property_id: r.property_id,
+        property: r.property_name || r.address || '—', address: r.address || '—',
+        status: (ctx.matchIndex && r.property_id != null && ctx.matchIndex.hiddenById.get(String(r.property_id)) || {}).visibility || 'Hidden',
+        offboarded: (ctx.matchIndex && r.property_id != null && ctx.matchIndex.hiddenById.get(String(r.property_id)) || {}).management_end_date || null,
+        count: 1,
+      });
+    } else kept.push(r);
+  }
+  const g = groupWeek(kept);
+  const reasons = [...new Set(kept.flatMap((r) => r.partial_reasons || []))].sort();
   return {
     week_start: weekStart, week_end: weekEnd(weekStart),
-    partial: rows.some((r) => r.partial), partial_reasons: reasons,
-    generated_from: 'owner_tally_weekly', row_count: rows.length,
+    partial: kept.some((r) => r.partial), partial_reasons: reasons,
+    generated_from: 'owner_tally_weekly', row_count: kept.length,
     owners: g.owners, unmatched: g.unmatched, definitions: DEFINITIONS,
+    exclusions: buildExclusionsList(excluded),
   };
+}
+
+async function loadReadContext(pool) {
+  let matchIndex = null;
+  try { matchIndex = buildPropertyIndex({ ...(await loadPropertyDirectories(pool)), today: laDate(Date.now()) }); }
+  catch (e) { console.warn('[tally] hidden property index unavailable:', e.message); }
+  return { matchIndex, listings: new Map() };
 }
 
 async function listWeeks(pool) {
   const r = await pool.query(`SELECT week_start::text AS week_start, count(*)::int AS rows, count(*) FILTER (WHERE NOT matched)::int AS unmatched,
       bool_or(partial) AS partial, max(updated_at) AS updated_at FROM owner_tally_weekly GROUP BY week_start ORDER BY week_start DESC`);
-  return r.rows;
+  const ctx = await loadReadContext(pool);
+  if (!ctx.matchIndex) return r.rows;
+  const out = [];
+  for (const w of r.rows) {
+    const rows = (await pool.query('SELECT * FROM owner_tally_weekly WHERE week_start = $1', [w.week_start])).rows;
+    const kept = rows.filter((row) => !storedRowOffboarded(row, ctx));
+    out.push({
+      ...w,
+      rows: kept.length,
+      unmatched: kept.filter((row) => !row.matched).length,
+      partial: kept.some((row) => row.partial),
+    });
+  }
+  return out;
 }
 
 /* ── Express mount ────────────────────────────────────────────────────── */

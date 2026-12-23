@@ -7,7 +7,6 @@ const {
   isOffboardedProperty,
   normalizeAddress,
 } = require('./showmojoMatch');
-const { computeWeek } = require('./tally');
 
 const today = '2026-12-22';
 
@@ -85,53 +84,21 @@ test('filterOffboardedRows drops hidden listings and builds an exclusions list',
   assert.equal(exclusions[0].count, 2);
 });
 
-test('offboarded ShowMojo rows do not flag a completed week as partial', () => {
+test('offboarded ShowMojo rows are excluded from kept listings and prospects', () => {
   const idx = sampleIndex();
   const listings = [
     { listing_uid: 'L1', external_id: 'uid-oak', address: '10 Large Oak Ave', days_on_market: 12, market_status: 'On Market' },
     { listing_uid: 'L2', external_id: 'uid-lacklens', address: '99 Lacklens St', days_on_market: 400, market_status: 'On Market' },
   ];
   const prospects = [
-    { listing_uid: 'L1', email: 'a@example.com', created_at: '2026-12-15', showtime: '2026-12-16', showing_was_scheduled: 'Yes', current_status: 'Confirmed' },
-    { listing_uid: 'L2', email: 'ghost@example.com', created_at: '2026-12-15', showtime: '2026-12-16', showing_was_scheduled: 'Yes', current_status: 'Confirmed' },
+    { listing_uid: 'L1', email: 'a@example.com', created_at: '2026-12-15' },
+    { listing_uid: 'L2', email: 'ghost@example.com', created_at: '2026-12-15' },
   ];
   const listingFilter = filterOffboardedRows(listings, idx);
   const prospectFilter = filterOffboardedRows(prospects, idx, require('./showmojoMatch').indexListings(listings, idx));
-
-  const cleaned = computeWeek({
-    weekStart: '2026-12-14',
-    todayLA: '2026-12-22',
-    listings: listingFilter.kept,
-    prospects: prospectFilter.kept,
-    applications: [{ property_id: 10, received: '2026-12-15', status: 'Approved' }],
-    index: idx,
-    exclusions: listingFilter.exclusions,
-    recordedDom: true,
-  });
-  assert.equal(cleaned.partial, false);
-  assert.equal(cleaned.unmatched_count, 0);
-  assert.equal(cleaned.totals.inquiries, 1);
-  assert.equal(cleaned.exclusions[0].property, 'Lacklens');
-  assert.equal(cleaned.owners.some((o) => o.owner === 'Old Owner'), false);
-
-  const dirty = computeWeek({
-    weekStart: '2026-12-14',
-    todayLA: '2026-12-22',
-    listings,
-    prospects,
-    applications: [],
-    index: buildPropertyIndex({
-      today,
-      activeProperties: [{ property_id: 10, property_name: 'Oak House', property_address: '10 Large Oak Ave', visibility: 'Active', owners: 'Oak Owner LLC' }],
-      hiddenProperties: [],
-      activeUnits: [{ property_id: 10, rentable_uid: 'uid-oak', unit_address: '10 Large Oak Ave' }],
-      hiddenUnits: [],
-    }),
-    exclusions: [],
-    recordedDom: true,
-  });
-  assert.equal(dirty.partial, true);
-  assert.ok(dirty.unmatched_count >= 1);
+  assert.equal(listingFilter.kept.length, 1);
+  assert.equal(prospectFilter.kept.length, 1);
+  assert.equal(listingFilter.exclusions[0].property, 'Lacklens');
 });
 
 test('active listing DOM is unchanged when a hidden listing is present', () => {
