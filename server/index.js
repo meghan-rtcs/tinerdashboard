@@ -120,6 +120,12 @@ function buildV2Body(params) {
       .split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n));
   }
 
+  // property_directory / unit_directory default to active-only. Hidden rows
+  // are requested explicitly so offboarded properties can be matched and
+  // excluded from ShowMojo metrics without entering active dashboards.
+  if (params.property_visibility) body.property_visibility = String(params.property_visibility);
+  if (params.unit_visibility) body.unit_visibility = String(params.unit_visibility);
+
   const groupId = params.property_group_id;
   if (groupId && groupId !== 'all') {
     body.properties = { property_groups_ids: [String(groupId)] };
@@ -1619,7 +1625,7 @@ app.get('/api/team/vacancy-first-seen', requireTeam, async (_req, res) => {
 });
 
 // ShowMojo leasing metrics (token stays server-side; behind requireAuth).
-mountShowMojo(app);
+mountShowMojo(app, '/api/showmojo', { pool, todayInLA });
 
 // Weekly owner tally (behind requireAuth; POST /api/tally/run is session-admin only).
 mountTally(app, { pool, requireAdminUser, todayInLA });

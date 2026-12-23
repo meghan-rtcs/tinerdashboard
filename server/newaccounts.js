@@ -17,10 +17,12 @@
  */
 
 const sm = require('./showmojo');
+const { isOffboardedProperty } = require('./showmojoMatch');
 
 const laFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' });
 const laDate = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? null : laFmt.format(new Date(t)); };
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
+const todayIso = () => laFmt.format(new Date());
 const dayDiff = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 const addDays = (s, n) => { const d = new Date(`${s}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const median = (a) => { const s = a.filter(Number.isFinite).sort((x, y) => x - y); if (!s.length) return null; const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
@@ -156,6 +158,7 @@ function buildRows({ props, units, listings, moveIns, since, groups }) {
 
   const rows = [];
   for (const p of props) {
+    if (isOffboardedProperty(p, todayIso())) continue;
     const start = p.management_start_date;
     if (!isDate(start) || start < since) continue;
     const us = unitsByProp.get(p.property_id) || [];

@@ -208,6 +208,29 @@ function TallySection() {
           <PropertyTable rows={data.unmatched} unmatched />
         </React.Fragment>
       ) : null}
+      {(data.exclusions || []).length ? (
+        <React.Fragment>
+          <div className="appn-block-title" style={{ marginTop: 24 }}>Excluded · {(data.exclusions || []).reduce((s, r) => s + (r.count || 0), 0)}</div>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="dt-table">
+              <thead>
+                <tr><th>Property</th><th>Address</th><th>Status</th><th>Offboarded</th><th className="num">Count</th></tr>
+              </thead>
+              <tbody>
+                {data.exclusions.map((r) => (
+                  <tr key={String(r.property_id || r.address)}>
+                    <td>{r.property || '—'}</td>
+                    <td>{r.address || '—'}</td>
+                    <td>{r.status || '—'}</td>
+                    <td>{r.offboarded || '—'}</td>
+                    <td className="num">{r.count || 0}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </React.Fragment>
+      ) : null}
       <div className="appn-source" style={{ marginTop: 18 }}>
         Weeks run Monday–Sunday (Pacific). Inquiries: unique people per property, summed across an owner’s properties. Scheduled = showings booked this week; Held = confirmed, not no-show, showtime this week.
         Applications count each application once (co-applicants grouped); outcomes are current status and keep changing for recent weeks. DOM is ShowMojo days on market, frozen when the weekly job ran.
