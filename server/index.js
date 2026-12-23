@@ -1753,6 +1753,7 @@ async function runDailySnapshot() {
     'tenant_directory',
     'rental_applications',
     'property_directory',
+    'property_group_directory',
   ];
 
   let success = 0;
@@ -1855,7 +1856,7 @@ async function ensureTodaySnapshot() {
   const today = todayInLA();  // match the cron's timezone
   // We consider "today" captured only if EVERY report we snapshot has a row.
   // A partial earlier run (e.g. rate-limited) shouldn't block a re-run.
-  const REPORTS_TO_SNAPSHOT_COUNT = 11;  // keep in sync with runDailySnapshot
+  const REPORTS_TO_SNAPSHOT_COUNT = 12;  // keep in sync with runDailySnapshot
   const existing = await pool.query(
     `SELECT COUNT(DISTINCT report)::int AS n FROM daily_snapshots WHERE snapshot_date = $1`,
     [today]
